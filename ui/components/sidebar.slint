@@ -22,12 +22,14 @@ component NavItem inherits Rectangle {
         padding-right: 10px;
         spacing: 9px;
 
-        Image {
-            source: icon;
-            width: 15px;
-            height: 15px;
-            y: (parent.height - self.height) / 2;
-            colorize: active ? Theme.accent : Theme.text-2;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: icon;
+                width: 15px;
+                height: 15px;
+                colorize: active ? Theme.accent : Theme.text-2;
+            }
         }
 
         Text {
@@ -40,31 +42,35 @@ component NavItem inherits Rectangle {
             overflow: elide;
         }
 
-        if alert-dot: Rectangle {
-            width: 7px;
-            height: 7px;
-            y: (parent.height - self.height) / 2;
-            border-radius: 4px;
-            background: Theme.warning;
+        if alert-dot: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 4px;
+                background: Theme.warning;
+            }
         }
 
-        if badge-count > 0: Rectangle {
-            height: 18px;
-            min-width: 20px;
-            y: (parent.height - self.height) / 2;
-            border-radius: 9px;
-            background: active ? Theme.accent : Theme.progress-track;
+        if badge-count > 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 18px;
+                min-width: 20px;
+                border-radius: 9px;
+                background: active ? Theme.accent : Theme.progress-track;
 
-            HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 6px;
-                Text {
-                    text: badge-count;
-                    color: active ? Theme.accent-text : Theme.text-2;
-                    font-size: Theme.fs-xs;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: badge-count;
+                        color: active ? Theme.accent-text : Theme.text-2;
+                        font-size: Theme.fs-xs;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
             }
         }
@@ -105,18 +111,12 @@ export component Sidebar inherits Rectangle {
             padding-right: 6px;
             spacing: 9px;
 
-            Rectangle {
-                width: 24px;
-                height: 24px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 6px;
-                background: Theme.accent;
-
+            VerticalLayout {
+                alignment: center;
                 Image {
-                    source: @image-url("../icons/logo.svg");
-                    width: 14px;
-                    height: 14px;
-                    colorize: Theme.accent-text;
+                    source: @image-url("../../assets/app-icon.png");
+                    width: 26px;
+                    height: 26px;
                 }
             }
 
@@ -169,12 +169,14 @@ export component Sidebar inherits Rectangle {
                 padding-right: 10px;
                 spacing: 8px;
 
-                Image {
-                    source: Theme.dark ? @image-url("../icons/sun.svg") : @image-url("../icons/moon.svg");
-                    width: 14px;
-                    height: 14px;
-                    y: (parent.height - self.height) / 2;
-                    colorize: Theme.text-2;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: Theme.dark ? @image-url("../icons/sun.svg") : @image-url("../icons/moon.svg");
+                        width: 14px;
+                        height: 14px;
+                        colorize: Theme.text-2;
+                    }
                 }
 
                 Text {

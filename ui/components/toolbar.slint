@@ -40,52 +40,60 @@ export component Toolbar inherits Rectangle {
             spacing: Theme.sp-2;
             alignment: end;
 
-            FluxButton {
-                y: (parent.height - self.height) / 2;
-                text: @tr("Resume All");
-                icon: @image-url("../icons/play.svg");
-                has-icon: true;
-                variant: ButtonVariant.secondary;
-                compact: true;
-                enabled: backend-connected && has-downloads;
-                clicked => { root.resume-all(); }
+            VerticalLayout {
+                alignment: center;
+                FluxButton {
+                    text: @tr("Resume All");
+                    icon: @image-url("../icons/play.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.secondary;
+                    compact: true;
+                    enabled: backend-connected && has-downloads;
+                    clicked => { root.resume-all(); }
+                }
             }
 
-            FluxButton {
-                y: (parent.height - self.height) / 2;
-                text: @tr("Pause All");
-                icon: @image-url("../icons/pause.svg");
-                has-icon: true;
-                variant: ButtonVariant.secondary;
-                compact: true;
-                enabled: backend-connected && has-downloads;
-                clicked => { root.pause-all(); }
+            VerticalLayout {
+                alignment: center;
+                FluxButton {
+                    text: @tr("Pause All");
+                    icon: @image-url("../icons/pause.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.secondary;
+                    compact: true;
+                    enabled: backend-connected && has-downloads;
+                    clicked => { root.pause-all(); }
+                }
             }
 
-            FluxButton {
-                y: (parent.height - self.height) / 2;
-                text: @tr("New Task");
-                icon: @image-url("../icons/plus.svg");
-                has-icon: true;
-                variant: ButtonVariant.primary;
-                compact: true;
-                enabled: backend-connected;
-                clicked => { root.new-task(); }
+            VerticalLayout {
+                alignment: center;
+                FluxButton {
+                    text: @tr("New Task");
+                    icon: @image-url("../icons/plus.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.primary;
+                    compact: true;
+                    enabled: backend-connected;
+                    clicked => { root.new-task(); }
+                }
             }
         }
 
         if current-page == NavPage.completed: HorizontalLayout {
             alignment: end;
 
-            FluxButton {
-                y: (parent.height - self.height) / 2;
-                text: @tr("New Task");
-                icon: @image-url("../icons/plus.svg");
-                has-icon: true;
-                variant: ButtonVariant.primary;
-                compact: true;
-                enabled: backend-connected;
-                clicked => { root.new-task(); }
+            VerticalLayout {
+                alignment: center;
+                FluxButton {
+                    text: @tr("New Task");
+                    icon: @image-url("../icons/plus.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.primary;
+                    compact: true;
+                    enabled: backend-connected;
+                    clicked => { root.new-task(); }
+                }
             }
         }
     }

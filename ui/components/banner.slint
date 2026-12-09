@@ -66,26 +66,32 @@ export component GlobalBanner inherits Rectangle {
             overflow: elide;
         }
 
-        if is-conf-issue || backend-status == BackendStatus.start-failed: FluxButton {
-            y: (parent.height - self.height) / 2;
-            text: @tr("Open aria2.conf");
-            variant: ButtonVariant.secondary;
-            compact: true;
-            clicked => { root.open-conf(); }
+        if is-conf-issue || backend-status == BackendStatus.start-failed: VerticalLayout {
+            alignment: center;
+            FluxButton {
+                text: @tr("Open aria2.conf");
+                variant: ButtonVariant.secondary;
+                compact: true;
+                clicked => { root.open-conf(); }
+            }
         }
 
-        if is-backend-issue: FluxButton {
-            y: (parent.height - self.height) / 2;
-            text: @tr("Retry");
-            variant: ButtonVariant.secondary;
-            compact: true;
-            clicked => { root.retry-backend(); }
+        if is-backend-issue: VerticalLayout {
+            alignment: center;
+            FluxButton {
+                text: @tr("Retry");
+                variant: ButtonVariant.secondary;
+                compact: true;
+                clicked => { root.retry-backend(); }
+            }
         }
 
-        FluxIconButton {
-            y: (parent.height - self.height) / 2;
-            icon: @image-url("../icons/close.svg");
-            clicked => { root.dismissed = true; }
+        VerticalLayout {
+            alignment: center;
+            FluxIconButton {
+                icon: @image-url("../icons/close.svg");
+                clicked => { root.dismissed = true; }
+            }
         }
     }
 }

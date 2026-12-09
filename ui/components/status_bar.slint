@@ -69,13 +69,15 @@ export component StatusBar inherits Rectangle {
             spacing: 6px;
             alignment: end;
 
-            Rectangle {
-                width: 7px;
-                height: 7px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 4px;
-                background: dot-color;
-                animate background { duration: Theme.anim; }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 4px;
+                    background: dot-color;
+                    animate background { duration: Theme.anim; }
+                }
             }
 
             Text {

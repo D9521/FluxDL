@@ -41,12 +41,14 @@ export component FluxButton inherits Rectangle {
         spacing: 6px;
         alignment: center;
 
-        if has-icon: Image {
-            source: icon;
-            width: 14px;
-            height: 14px;
-            colorize: fg;
-            vertical-alignment: center;
+        if has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: icon;
+                width: 14px;
+                height: 14px;
+                colorize: fg;
+            }
         }
 
         if text != "": Text {
@@ -255,24 +257,26 @@ export component FluxCheckbox inherits Rectangle {
         spacing: Theme.sp-2;
         alignment: start;
 
-        Rectangle {
-            width: 16px;
-            height: 16px;
-            y: (parent.height - self.height) / 2;
-            border-radius: 4px;
-            border-width: 1px;
-            border-color: checked ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
-            background: checked ? Theme.accent : Theme.input-bg;
-            animate background { duration: Theme.anim; }
-            animate border-color { duration: Theme.anim; }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: checked ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
+                background: checked ? Theme.accent : Theme.input-bg;
+                animate background { duration: Theme.anim; }
+                animate border-color { duration: Theme.anim; }
 
-            if checked: Text {
-                text: "✓";
-                color: Theme.accent-text;
-                font-size: 11px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+                if checked: Text {
+                    text: "✓";
+                    color: Theme.accent-text;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
 

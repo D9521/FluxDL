@@ -35,20 +35,20 @@ component SettingRow inherits Rectangle {
     in property <string> label;
     in property <string> hint: "";
 
-    min-height: 48px;
+    min-height: 58px;
     background: transparent;
 
     HorizontalLayout {
         padding-left: Theme.sp-4;
         padding-right: Theme.sp-4;
-        padding-top: 10px;
-        padding-bottom: 10px;
+        padding-top: 12px;
+        padding-bottom: 12px;
         spacing: Theme.sp-4;
 
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            spacing: 2px;
+            spacing: 3px;
 
             Text {
                 text: label;
@@ -59,14 +59,14 @@ component SettingRow inherits Rectangle {
 
             if hint != "": Text {
                 text: hint;
-                color: Theme.text-3;
+                color: Theme.text-2;
                 font-size: Theme.fs-xs;
                 wrap: word-wrap;
             }
         }
 
-        HorizontalLayout {
-            alignment: end;
+        VerticalLayout {
+            alignment: center;
             @children
         }
     }
@@ -193,7 +193,6 @@ export component SettingsPage inherits Rectangle {
                         hint: setting-dir;
 
                         FluxButton {
-                            y: (parent.height - self.height) / 2;
                             text: @tr("Choose…");
                             icon: @image-url("../icons/folder.svg");
                             has-icon: true;
@@ -210,7 +209,6 @@ export component SettingsPage inherits Rectangle {
                         hint: @tr("Number of tasks downloading at the same time (1–64)");
 
                         FluxNumberStepper {
-                            y: (parent.height - self.height) / 2;
                             value <=> root.setting-max-concurrent;
                             minimum: 1;
                             maximum: 64;
@@ -228,7 +226,6 @@ export component SettingsPage inherits Rectangle {
                         hint: @tr("Max parallel connections to a single server (1–16)");
 
                         FluxNumberStepper {
-                            y: (parent.height - self.height) / 2;
                             value <=> root.setting-max-conn-per-server;
                             minimum: 1;
                             maximum: 16;
@@ -246,7 +243,6 @@ export component SettingsPage inherits Rectangle {
                         hint: @tr("Number of segments to split a download into (1–64)");
 
                         FluxNumberStepper {
-                            y: (parent.height - self.height) / 2;
                             value <=> root.setting-split;
                             minimum: 1;
                             maximum: 64;
@@ -273,7 +269,6 @@ export component SettingsPage inherits Rectangle {
 
                         FluxTextField {
                             width: 168px;
-                            y: (parent.height - self.height) / 2;
                             text <=> root.setting-down-limit;
                             placeholder: "0";
                             invalid: down-limit-invalid;
@@ -309,7 +304,6 @@ export component SettingsPage inherits Rectangle {
 
                         FluxTextField {
                             width: 168px;
-                            y: (parent.height - self.height) / 2;
                             text <=> root.setting-up-limit;
                             placeholder: "0";
                             invalid: up-limit-invalid;
@@ -351,7 +345,6 @@ export component SettingsPage inherits Rectangle {
 
                         FluxTextField {
                             width: 240px;
-                            y: (parent.height - self.height) / 2;
                             text <=> root.setting-proxy;
                             placeholder: "http://127.0.0.1:7890";
                             invalid: proxy-invalid;
@@ -387,7 +380,6 @@ export component SettingsPage inherits Rectangle {
 
                         FluxTextField {
                             width: 120px;
-                            y: (parent.height - self.height) / 2;
                             text <=> root.setting-seed-ratio;
                             placeholder: "1.0";
                             invalid: seed-ratio-invalid;
@@ -426,7 +418,6 @@ export component SettingsPage inherits Rectangle {
 
                         FluxSegmented3 {
                             width: 228px;
-                            y: (parent.height - self.height) / 2;
                             option-0: @tr("System");
                             option-1: @tr("Light");
                             option-2: @tr("Dark");
@@ -442,7 +433,6 @@ export component SettingsPage inherits Rectangle {
 
                         FluxSegmented2 {
                             width: 200px;
-                            y: (parent.height - self.height) / 2;
                             option-0: "繁體中文";
                             option-1: "English";
                             current <=> root.lang-index;
@@ -463,7 +453,6 @@ export component SettingsPage inherits Rectangle {
 
                         Rectangle {
                             height: 24px;
-                            y: (parent.height - self.height) / 2;
                             border-radius: 12px;
                             background: badge-bg;
 

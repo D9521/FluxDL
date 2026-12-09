@@ -62,24 +62,26 @@ export component TaskRow inherits Rectangle {
         spacing: Theme.sp-3;
 
         // File / Protocol icon badge
-        Rectangle {
-            width: 34px;
-            height: 34px;
-            y: (parent.height - self.height) / 2;
-            border-radius: Theme.radius-md;
-            background: task.state == TaskState.error ? Theme.danger-soft
-                : task.state == TaskState.complete ? Theme.success-soft
-                : Theme.accent-soft;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: Theme.radius-md;
+                background: task.state == TaskState.error ? Theme.danger-soft
+                    : task.state == TaskState.complete ? Theme.success-soft
+                    : Theme.accent-soft;
 
-            Image {
-                source: task.kind == TaskKind.magnet ? @image-url("../icons/magnet.svg")
-                    : task.kind == TaskKind.bt ? @image-url("../icons/torrent.svg")
-                    : @image-url("../icons/globe.svg");
-                width: 16px;
-                height: 16px;
-                colorize: task.state == TaskState.error ? Theme.danger
-                    : task.state == TaskState.complete ? Theme.success
-                    : Theme.accent;
+                Image {
+                    source: task.kind == TaskKind.magnet ? @image-url("../icons/magnet.svg")
+                        : task.kind == TaskKind.bt ? @image-url("../icons/torrent.svg")
+                        : @image-url("../icons/globe.svg");
+                    width: 16px;
+                    height: 16px;
+                    colorize: task.state == TaskState.error ? Theme.danger
+                        : task.state == TaskState.complete ? Theme.success
+                        : Theme.accent;
+                }
             }
         }
 
@@ -124,41 +126,42 @@ export component TaskRow inherits Rectangle {
         }
 
         // Hover-revealed action buttons
-        HorizontalLayout {
-            spacing: 4px;
-            alignment: end;
+        VerticalLayout {
+            alignment: center;
             opacity: row-hovered ? 1.0 : 0.0;
             animate opacity { duration: Theme.anim; }
 
-            btn-primary := FluxIconButton {
-                y: (parent.height - self.height) / 2;
-                icon: is-completed-page ? @image-url("../icons/file-open.svg")
-                    : (task.state == TaskState.active || task.state == TaskState.waiting)
-                        ? @image-url("../icons/pause.svg")
-                        : @image-url("../icons/play.svg");
-                enabled: is-completed-page || task.state != TaskState.error;
-                clicked => {
-                    if is-completed-page {
-                        root.open-file(task.path);
-                    } else if task.state == TaskState.active || task.state == TaskState.waiting {
-                        root.pause(task.gid);
-                    } else {
-                        root.resume(task.gid);
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: end;
+
+                btn-primary := FluxIconButton {
+                    icon: is-completed-page ? @image-url("../icons/file-open.svg")
+                        : (task.state == TaskState.active || task.state == TaskState.waiting)
+                            ? @image-url("../icons/pause.svg")
+                            : @image-url("../icons/play.svg");
+                    enabled: is-completed-page || task.state != TaskState.error;
+                    clicked => {
+                        if is-completed-page {
+                            root.open-file(task.path);
+                        } else if task.state == TaskState.active || task.state == TaskState.waiting {
+                            root.pause(task.gid);
+                        } else {
+                            root.resume(task.gid);
+                        }
                     }
                 }
-            }
 
-            btn-folder := FluxIconButton {
-                y: (parent.height - self.height) / 2;
-                icon: @image-url("../icons/folder.svg");
-                clicked => { root.reveal-folder(task.path != "" ? task.path : task.dir); }
-            }
+                btn-folder := FluxIconButton {
+                    icon: @image-url("../icons/folder.svg");
+                    clicked => { root.reveal-folder(task.path != "" ? task.path : task.dir); }
+                }
 
-            btn-delete := FluxIconButton {
-                y: (parent.height - self.height) / 2;
-                icon: @image-url("../icons/trash.svg");
-                danger: true;
-                clicked => { root.request-delete(task.gid, task.name); }
+                btn-delete := FluxIconButton {
+                    icon: @image-url("../icons/trash.svg");
+                    danger: true;
+                    clicked => { root.request-delete(task.gid, task.name); }
+                }
             }
         }
     }
