@@ -1,0 +1,194 @@
+import { Theme, NavPage, SyncStatus } from "../theme.slint";
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <int> badge-count: 0;
+    in property <bool> alert-dot: false;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    background: active ? Theme.accent-soft
+        : touch.pressed ? Theme.surface-pressed
+        : touch.has-hover ? Theme.surface-hover
+        : transparent;
+
+    animate background { duration: Theme.anim; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 9px;
+
+        Image {
+            source: icon;
+            width: 15px;
+            height: 15px;
+            y: (parent.height - self.height) / 2;
+            colorize: active ? Theme.accent : Theme.text-2;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: label;
+            color: active ? Theme.accent : Theme.text;
+            font-size: Theme.fs-md;
+            font-weight: active ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if alert-dot: Rectangle {
+            width: 7px;
+            height: 7px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            background: Theme.warning;
+        }
+
+        if badge-count > 0: Rectangle {
+            height: 18px;
+            min-width: 20px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 9px;
+            background: active ? Theme.accent : Theme.progress-track;
+
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                Text {
+                    text: badge-count;
+                    color: active ? Theme.accent-text : Theme.text-2;
+                    font-size: Theme.fs-xs;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in-out property <NavPage> current-page: NavPage.downloads;
+    in property <int> downloading-count: 0;
+    in property <int> completed-count: 0;
+    in property <SyncStatus> sync-status: SyncStatus.synced;
+    callback toggle-theme();
+
+    width: 204px;
+    background: Theme.sidebar;
+
+    // Right 1px divider
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border;
+    }
+
+    VerticalLayout {
+        padding: Theme.sp-3;
+        spacing: Theme.sp-1;
+
+        // Brand Header
+        HorizontalLayout {
+            height: 40px;
+            padding-left: 6px;
+            padding-right: 6px;
+            spacing: 9px;
+
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 6px;
+                background: Theme.accent;
+
+                Image {
+                    source: @image-url("../icons/logo.svg");
+                    width: 14px;
+                    height: 14px;
+                    colorize: Theme.accent-text;
+                }
+            }
+
+            Text {
+                text: "FluxDL";
+                color: Theme.text;
+                font-size: Theme.fs-lg;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle { height: 6px; }
+
+        NavItem {
+            label: @tr("Downloads");
+            icon: @image-url("../icons/download.svg");
+            active: current-page == NavPage.downloads;
+            badge-count: downloading-count;
+            clicked => { current-page = NavPage.downloads; }
+        }
+
+        NavItem {
+            label: @tr("Completed");
+            icon: @image-url("../icons/check-circle.svg");
+            active: current-page == NavPage.completed;
+            badge-count: completed-count;
+            clicked => { current-page = NavPage.completed; }
+        }
+
+        NavItem {
+            label: @tr("Settings");
+            icon: @image-url("../icons/settings.svg");
+            active: current-page == NavPage.settings;
+            alert-dot: sync-status == SyncStatus.restart-required || sync-status == SyncStatus.conf-error;
+            clicked => { current-page = NavPage.settings; }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        // Subtle footer quick theme toggle
+        Rectangle {
+            height: 30px;
+            border-radius: Theme.radius-sm;
+            background: theme-touch.has-hover ? Theme.surface-hover : transparent;
+            animate background { duration: Theme.anim; }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+
+                Image {
+                    source: Theme.dark ? @image-url("../icons/sun.svg") : @image-url("../icons/moon.svg");
+                    width: 14px;
+                    height: 14px;
+                    y: (parent.height - self.height) / 2;
+                    colorize: Theme.text-2;
+                }
+
+                Text {
+                    text: Theme.dark ? @tr("Light Mode") : @tr("Dark Mode");
+                    color: Theme.text-2;
+                    font-size: Theme.fs-sm;
+                    vertical-alignment: center;
+                }
+            }
+
+            theme-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle-theme(); }
+            }
+        }
+    }
+}

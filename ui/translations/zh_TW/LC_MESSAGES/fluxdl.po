@@ -1,0 +1,292 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: FluxDL 0.1.0\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "{0} · {1}"
+msgstr "{0} · {1}"
+
+msgid "{0} · {1} · ETA {2}"
+msgstr "{0} · {1} · 剩餘 {2}"
+
+msgid "{0} · Error"
+msgstr "{0} · 錯誤"
+
+msgid "{0} · Error ({1})"
+msgstr "{0} · 錯誤 ({1})"
+
+msgid "{0} · Paused"
+msgstr "{0} · 已暫停"
+
+msgid "{0} · Waiting"
+msgstr "{0} · 等待中"
+
+msgid "{0} / {1}"
+msgstr "{0} / {1}"
+
+msgid "{0} active"
+msgstr "{0} 個活動任務"
+
+msgid "{0} local file(s) could not be deleted"
+msgstr "有 {0} 個本地檔案無法刪除"
+
+msgid "⚠ Restart required ({0})"
+msgstr "⚠ 需重啟後端 ({0})"
+
+msgid "⚠ Saved, backend offline"
+msgstr "⚠ 檔案已存，後端離線"
+
+msgid "✓ Synced"
+msgstr "✓ 已同步"
+
+msgid "✕ Line {0}: invalid {1}"
+msgstr "✕ 第 {0} 行：{1} 數值無效"
+
+msgid "✕ Line {0}: syntax error"
+msgstr "✕ 第 {0} 行：語法錯誤"
+
+msgid "0 = stop seeding immediately after download completes"
+msgstr "0 = 下載完成後立即停止做種"
+
+msgid "0 = unlimited (e.g. 200K, 1M)"
+msgstr "0 = 不限速（例如 200K、1M）"
+
+msgid "0 = unlimited (e.g. 500K, 2M)"
+msgstr "0 = 不限速（例如 500K、2M）"
+
+msgid "Add an HTTP/HTTPS URL, Magnet link, or .torrent file to begin."
+msgstr "新增 HTTP/HTTPS 網址、Magnet 磁力連結或 .torrent 檔案即可開始下載。"
+
+msgid "ADVANCED CONFIGURATION"
+msgstr "進階配置"
+
+msgid "Also delete local files"
+msgstr "同時刪除本地檔案"
+
+msgid "APPEARANCE"
+msgstr "外觀與語言"
+
+msgid "Are you sure you want to delete \"{0}\"?"
+msgstr "確定要刪除「{0}」嗎？"
+
+msgid "aria2 {0}"
+msgstr "aria2 {0}"
+
+msgid "aria2.conf has a syntax error. Previous settings kept."
+msgstr "aria2.conf 存在語法錯誤，已保留上次有效設定。"
+
+msgid "aria2.conf line {0}: comments must start at column 1. Previous settings kept."
+msgstr "aria2.conf 第 {0} 行：註釋的 # 必須位於行首，已保留上次有效設定。"
+
+msgid "aria2.conf line {0}: empty option name. Previous settings kept."
+msgstr "aria2.conf 第 {0} 行：選項名稱為空，已保留上次有效設定。"
+
+msgid "aria2.conf line {0}: invalid value for \"{1}\". Previous settings kept."
+msgstr "aria2.conf 第 {0} 行：「{1}」數值無效，已保留上次有效設定。"
+
+msgid "aria2.conf line {0}: missing '='. Previous settings kept."
+msgstr "aria2.conf 第 {0} 行：缺少 '='，已保留上次有效設定。"
+
+msgid "aria2c executable was not found. Install aria2 or place aria2c.exe next to FluxDL."
+msgstr "找不到 aria2c 執行檔。請安裝 aria2 或將 aria2c.exe 放在 FluxDL 同級目錄。"
+
+msgid "aria2c failed to start: {0}"
+msgstr "aria2c 啟動失敗：{0}"
+
+msgid "aria2c failed to start. Check aria2.conf and retry."
+msgstr "aria2c 啟動失敗，請檢查 aria2.conf 後重試。"
+
+msgid "aria2c not found"
+msgstr "找不到 aria2c"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Change…"
+msgstr "變更…"
+
+msgid "Choose .torrent file…"
+msgstr "選擇 .torrent 檔案…"
+
+msgid "Choose…"
+msgstr "選擇…"
+
+msgid "Completed"
+msgstr "已完成"
+
+msgid "Configuration file path"
+msgstr "配置檔案路徑"
+
+msgid "Configuration reloaded"
+msgstr "已重新載入配置"
+
+msgid "Configuration sync status"
+msgstr "配置同步狀態"
+
+msgid "Connected"
+msgstr "已連線"
+
+msgid "Connection to aria2c was lost."
+msgstr "與 aria2c 的連線已中斷。"
+
+msgid "Connections per server"
+msgstr "單伺服器最大連線數"
+
+msgid "Dark"
+msgstr "深色"
+
+msgid "Dark Mode"
+msgstr "深色模式"
+
+msgid "Delete"
+msgstr "刪除"
+
+msgid "Delete Task"
+msgstr "刪除任務"
+
+msgid "Disconnected"
+msgstr "已斷線"
+
+msgid "Download"
+msgstr "開始下載"
+
+msgid "Download folder"
+msgstr "預設下載資料夾"
+
+msgid "Download task added"
+msgstr "已新增下載任務"
+
+msgid "Downloads"
+msgstr "下載中"
+
+msgid "DOWNLOADS"
+msgstr "下載"
+
+msgid "Enter a non-negative number (e.g. 1.0 or 0)."
+msgstr "請輸入非負數值（例如 1.0 或 0）。"
+
+msgid "Failed to add task: {0}"
+msgstr "新增任務失敗：{0}"
+
+msgid "Finished downloads will appear here."
+msgstr "下載完成的項目將顯示在這裡。"
+
+msgid "Global download limit"
+msgstr "全局下載限速"
+
+msgid "Global upload limit"
+msgstr "全局上傳限速"
+
+msgid "HTTP/HTTPS URLs or Magnet links (one per line)"
+msgstr "HTTP/HTTPS 網址或 Magnet 磁力連結（每行一個）"
+
+msgid "https://example.com/file.iso\nmagnet:?xt=urn:btih:..."
+msgstr "https://example.com/file.iso\nmagnet:?xt=urn:btih:..."
+
+msgid "Invalid format. Use 0 or a number with K/M (e.g. 500K, 2M)."
+msgstr "格式無效。請輸入 0 或加上 K/M 單位（例如 500K、2M）。"
+
+msgid "Invalid proxy address. Example: http://127.0.0.1:7890"
+msgstr "代理位址無效。範例：http://127.0.0.1:7890"
+
+msgid "Invalid value for {0}"
+msgstr "{0} 的數值無效"
+
+msgid "Language"
+msgstr "介面語言"
+
+msgid "Leave empty to disable proxy"
+msgstr "留空即停用代理伺服器"
+
+msgid "Light"
+msgstr "淺色"
+
+msgid "Light Mode"
+msgstr "淺色模式"
+
+msgid "Max concurrent downloads"
+msgstr "最大同時下載任務數"
+
+msgid "Max parallel connections to a single server (1–16)"
+msgstr "對單一伺服器的最大並行連線數（1–16）"
+
+msgid "NETWORK & BITTORRENT"
+msgstr "網路與 BitTorrent"
+
+msgid "New Download Task"
+msgstr "新建下載任務"
+
+msgid "New Task"
+msgstr "新建任務"
+
+msgid "No active downloads"
+msgstr "目前沒有下載中的任務"
+
+msgid "No completed downloads"
+msgstr "尚無已完成的任務"
+
+msgid "Number of segments to split a download into (1–64)"
+msgstr "單一任務分割下載的分片數量（1–64）"
+
+msgid "Number of tasks downloading at the same time (1–64)"
+msgstr "同時進行下載的任務數量上限（1–64）"
+
+msgid "Only essential options are shown here. For advanced parameters, edit aria2.conf directly — changes sync automatically."
+msgstr "此處僅提供常用核心選項。如需微調進階參數，請直接編輯 aria2.conf，修改會自動雙向同步。"
+
+msgid "Open aria2.conf"
+msgstr "開啟 aria2.conf 進階配置"
+
+msgid "Pause All"
+msgstr "全部暫停"
+
+msgid "Proxy server"
+msgstr "代理伺服器"
+
+msgid "Reload Config"
+msgstr "重新載入配置"
+
+msgid "Restart Backend"
+msgstr "重啟後端"
+
+msgid "Restarting aria2…"
+msgstr "正在重啟 aria2…"
+
+msgid "Resume All"
+msgstr "全部開始"
+
+msgid "Retry"
+msgstr "重試"
+
+msgid "Save to"
+msgstr "儲存至"
+
+msgid "Saving…"
+msgstr "正在儲存…"
+
+msgid "Seed ratio"
+msgstr "預設做種比例"
+
+msgid "Segments per task"
+msgstr "單任務分片數"
+
+msgid "Settings"
+msgstr "設置"
+
+msgid "SPEED LIMITS"
+msgstr "速度限制"
+
+msgid "Start failed"
+msgstr "啟動失敗"
+
+msgid "Starting aria2…"
+msgstr "正在啟動 aria2…"
+
+msgid "System"
+msgstr "跟隨系統"
+
+msgid "Theme"
+msgstr "外觀主題"

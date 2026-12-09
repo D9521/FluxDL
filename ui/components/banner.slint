@@ -1,0 +1,91 @@
+import { Theme, BackendStatus, SyncStatus, ConfErrorKind } from "../theme.slint";
+import { FluxButton, FluxIconButton, ButtonVariant } from "controls.slint";
+
+export component GlobalBanner inherits Rectangle {
+    in property <BackendStatus> backend-status: BackendStatus.starting;
+    in property <string> backend-detail: "";
+    in property <SyncStatus> sync-status: SyncStatus.synced;
+    in property <int> conf-error-line: 0;
+    in property <ConfErrorKind> conf-error-kind: ConfErrorKind.none;
+    in property <string> conf-error-key: "";
+    in-out property <bool> dismissed: false;
+
+    callback retry-backend();
+    callback open-conf();
+
+    property <bool> is-backend-issue: backend-status == BackendStatus.not-found
+        || backend-status == BackendStatus.start-failed
+        || backend-status == BackendStatus.disconnected;
+    property <bool> is-conf-issue: sync-status == SyncStatus.conf-error;
+    property <bool> visible-banner: !dismissed && (is-backend-issue || is-conf-issue);
+
+    height: visible-banner ? 46px : 0px;
+    clip: true;
+    background: is-backend-issue ? Theme.danger-soft : Theme.warning-soft;
+
+    if visible-banner: Rectangle {
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: is-backend-issue ? Theme.danger : Theme.warning;
+        opacity: 0.25;
+    }
+
+    property <string> conf-message: conf-error-kind == ConfErrorKind.bad-value
+            ? @tr("aria2.conf line {0}: invalid value for \"{1}\". Previous settings kept.", conf-error-line, conf-error-key)
+        : conf-error-kind == ConfErrorKind.missing-equals
+            ? @tr("aria2.conf line {0}: missing '='. Previous settings kept.", conf-error-line)
+        : conf-error-kind == ConfErrorKind.empty-key
+            ? @tr("aria2.conf line {0}: empty option name. Previous settings kept.", conf-error-line)
+        : conf-error-kind == ConfErrorKind.indented-comment
+            ? @tr("aria2.conf line {0}: comments must start at column 1. Previous settings kept.", conf-error-line)
+        : @tr("aria2.conf has a syntax error. Previous settings kept.");
+
+    property <string> message: backend-status == BackendStatus.not-found
+            ? @tr("aria2c executable was not found. Install aria2 or place aria2c.exe next to FluxDL.")
+        : backend-status == BackendStatus.start-failed
+            ? (backend-detail != ""
+                ? @tr("aria2c failed to start: {0}", backend-detail)
+                : @tr("aria2c failed to start. Check aria2.conf and retry."))
+        : backend-status == BackendStatus.disconnected
+            ? @tr("Connection to aria2c was lost.")
+        : conf-message;
+
+    if visible-banner: HorizontalLayout {
+        padding-left: Theme.sp-5;
+        padding-right: Theme.sp-3;
+        spacing: Theme.sp-2;
+
+        Text {
+            horizontal-stretch: 1;
+            text: message;
+            color: is-backend-issue ? Theme.danger : Theme.warning;
+            font-size: Theme.fs-sm;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if is-conf-issue || backend-status == BackendStatus.start-failed: FluxButton {
+            y: (parent.height - self.height) / 2;
+            text: @tr("Open aria2.conf");
+            variant: ButtonVariant.secondary;
+            compact: true;
+            clicked => { root.open-conf(); }
+        }
+
+        if is-backend-issue: FluxButton {
+            y: (parent.height - self.height) / 2;
+            text: @tr("Retry");
+            variant: ButtonVariant.secondary;
+            compact: true;
+            clicked => { root.retry-backend(); }
+        }
+
+        FluxIconButton {
+            y: (parent.height - self.height) / 2;
+            icon: @image-url("../icons/close.svg");
+            clicked => { root.dismissed = true; }
+        }
+    }
+}

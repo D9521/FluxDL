@@ -234,8 +234,17 @@ impl ConfigSync {
     /// Re-reads `aria2.conf` from disk, suppressing self-writes and rejecting invalid edits while
     /// keeping the previous valid state intact.
     pub fn on_file_changed(&mut self) -> io::Result<ExternalChange> {
+        self.reload_inner(false)
+    }
+
+    /// Force-reloads `aria2.conf` from disk regardless of whether the raw text matches `last_content`.
+    pub fn reload_force(&mut self) -> io::Result<ExternalChange> {
+        self.reload_inner(true)
+    }
+
+    fn reload_inner(&mut self, force: bool) -> io::Result<ExternalChange> {
         let content = fs::read_to_string(&self.path)?;
-        if content == self.last_content {
+        if !force && content == self.last_content {
             return Ok(ExternalChange::Ignored);
         }
 

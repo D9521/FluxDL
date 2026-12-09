@@ -1,0 +1,540 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, SyncStatus, ConfErrorKind } from "../theme.slint";
+import {
+    FluxButton,
+    ButtonVariant,
+    FluxTextField,
+    FluxNumberStepper,
+    FluxSegmented2,
+    FluxSegmented3,
+} from "../components/controls.slint";
+
+component SectionHeader inherits Text {
+    color: Theme.text-2;
+    font-size: Theme.fs-xs;
+    font-weight: 600;
+}
+
+component SettingsCard inherits Rectangle {
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.surface;
+
+    VerticalLayout {
+        @children
+    }
+}
+
+component CardDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
+}
+
+component SettingRow inherits Rectangle {
+    in property <string> label;
+    in property <string> hint: "";
+
+    min-height: 48px;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: Theme.sp-4;
+        padding-right: Theme.sp-4;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: Theme.sp-4;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: label;
+                color: Theme.text;
+                font-size: Theme.fs-md;
+                font-weight: 500;
+            }
+
+            if hint != "": Text {
+                text: hint;
+                color: Theme.text-3;
+                font-size: Theme.fs-xs;
+                wrap: word-wrap;
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            @children
+        }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    // Whitelist settings (8 aria2 keys)
+    in-out property <string> setting-dir: "";
+    in-out property <int> setting-max-concurrent: 5;
+    in-out property <int> setting-max-conn-per-server: 16;
+    in-out property <int> setting-split: 16;
+    in-out property <string> setting-down-limit: "0";
+    in-out property <string> setting-up-limit: "0";
+    in-out property <string> setting-proxy: "";
+    in-out property <string> setting-seed-ratio: "1.0";
+
+    // UI preferences
+    in-out property <int> theme-index: 0; // 0=system, 1=light, 2=dark
+    in-out property <int> lang-index: 0;  // 0=zh_TW, 1=en
+
+    // Sync & advanced state
+    in property <string> conf-path: "";
+    in property <SyncStatus> sync-status: SyncStatus.synced;
+    in property <string> restart-keys: "";
+    in property <int> conf-error-line: 0;
+    in property <ConfErrorKind> conf-error-kind: ConfErrorKind.none;
+    in property <string> conf-error-key: "";
+
+    // Validation & callbacks
+    pure callback validate-setting(string, string) -> bool;
+    callback pick-download-dir();
+    callback apply-setting(string, string);
+    callback set-theme-mode(int);
+    callback set-language(int);
+    callback open-conf();
+    callback reload-conf();
+    callback restart-backend();
+
+    property <bool> down-limit-invalid: false;
+    property <bool> up-limit-invalid: false;
+    property <bool> proxy-invalid: false;
+    property <bool> seed-ratio-invalid: false;
+
+    public function clear-validation-errors() {
+        down-limit-invalid = false;
+        up-limit-invalid = false;
+        proxy-invalid = false;
+        seed-ratio-invalid = false;
+    }
+
+    timer-concurrent := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-setting("max-concurrent-downloads", root.setting-max-concurrent);
+        }
+    }
+
+    timer-conn := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-setting("max-connection-per-server", root.setting-max-conn-per-server);
+        }
+    }
+
+    timer-split := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-setting("split", root.setting-split);
+        }
+    }
+
+    property <color> badge-fg: sync-status == SyncStatus.synced ? Theme.success
+        : sync-status == SyncStatus.saving ? Theme.text-2
+        : sync-status == SyncStatus.conf-error ? Theme.danger
+        : Theme.warning;
+
+    property <color> badge-bg: sync-status == SyncStatus.synced ? Theme.success-soft
+        : sync-status == SyncStatus.saving ? Theme.surface-hover
+        : sync-status == SyncStatus.conf-error ? Theme.danger-soft
+        : Theme.warning-soft;
+
+    property <string> badge-text: sync-status == SyncStatus.synced ? @tr("✓ Synced")
+        : sync-status == SyncStatus.saving ? @tr("Saving…")
+        : sync-status == SyncStatus.restart-required ? @tr("⚠ Restart required ({0})", restart-keys)
+        : sync-status == SyncStatus.backend-pending ? @tr("⚠ Saved, backend offline")
+        : (conf-error-kind == ConfErrorKind.bad-value
+            ? @tr("✕ Line {0}: invalid {1}", conf-error-line, conf-error-key)
+            : @tr("✕ Line {0}: syntax error", conf-error-line));
+
+    background: Theme.bg;
+
+    ScrollView {
+        width: parent.width;
+        height: parent.height;
+
+        VerticalLayout {
+            padding-left: Theme.sp-6;
+            padding-right: Theme.sp-6;
+            padding-top: Theme.sp-5;
+            padding-bottom: Theme.sp-6;
+            spacing: Theme.sp-5;
+
+            Text {
+                text: @tr("Only essential options are shown here. For advanced parameters, edit aria2.conf directly — changes sync automatically.");
+                color: Theme.text-2;
+                font-size: Theme.fs-sm;
+                wrap: word-wrap;
+            }
+
+            // Downloads section
+            VerticalLayout {
+                spacing: Theme.sp-2;
+                SectionHeader { text: @tr("DOWNLOADS"); }
+
+                SettingsCard {
+                    SettingRow {
+                        label: @tr("Download folder");
+                        hint: setting-dir;
+
+                        FluxButton {
+                            y: (parent.height - self.height) / 2;
+                            text: @tr("Choose…");
+                            icon: @image-url("../icons/folder.svg");
+                            has-icon: true;
+                            variant: ButtonVariant.secondary;
+                            compact: true;
+                            clicked => { root.pick-download-dir(); }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    SettingRow {
+                        label: @tr("Max concurrent downloads");
+                        hint: @tr("Number of tasks downloading at the same time (1–64)");
+
+                        FluxNumberStepper {
+                            y: (parent.height - self.height) / 2;
+                            value <=> root.setting-max-concurrent;
+                            minimum: 1;
+                            maximum: 64;
+                            changed-value(_) => {
+                                timer-concurrent.running = false;
+                                timer-concurrent.running = true;
+                            }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    SettingRow {
+                        label: @tr("Connections per server");
+                        hint: @tr("Max parallel connections to a single server (1–16)");
+
+                        FluxNumberStepper {
+                            y: (parent.height - self.height) / 2;
+                            value <=> root.setting-max-conn-per-server;
+                            minimum: 1;
+                            maximum: 16;
+                            changed-value(_) => {
+                                timer-conn.running = false;
+                                timer-conn.running = true;
+                            }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    SettingRow {
+                        label: @tr("Segments per task");
+                        hint: @tr("Number of segments to split a download into (1–64)");
+
+                        FluxNumberStepper {
+                            y: (parent.height - self.height) / 2;
+                            value <=> root.setting-split;
+                            minimum: 1;
+                            maximum: 64;
+                            changed-value(_) => {
+                                timer-split.running = false;
+                                timer-split.running = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Speed limits section
+            VerticalLayout {
+                spacing: Theme.sp-2;
+                SectionHeader { text: @tr("SPEED LIMITS"); }
+
+                SettingsCard {
+                    SettingRow {
+                        label: @tr("Global download limit");
+                        hint: down-limit-invalid
+                            ? @tr("Invalid format. Use 0 or a number with K/M (e.g. 500K, 2M).")
+                            : @tr("0 = unlimited (e.g. 500K, 2M)");
+
+                        FluxTextField {
+                            width: 168px;
+                            y: (parent.height - self.height) / 2;
+                            text <=> root.setting-down-limit;
+                            placeholder: "0";
+                            invalid: down-limit-invalid;
+                            edited(v) => {
+                                root.down-limit-invalid = !root.validate-setting("max-overall-download-limit", v);
+                            }
+                            accepted(v) => {
+                                if root.validate-setting("max-overall-download-limit", v) {
+                                    root.down-limit-invalid = false;
+                                    root.apply-setting("max-overall-download-limit", v);
+                                } else {
+                                    root.down-limit-invalid = true;
+                                }
+                            }
+                            focus-lost(v) => {
+                                if root.validate-setting("max-overall-download-limit", v) {
+                                    root.down-limit-invalid = false;
+                                    root.apply-setting("max-overall-download-limit", v);
+                                } else {
+                                    root.down-limit-invalid = true;
+                                }
+                            }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    SettingRow {
+                        label: @tr("Global upload limit");
+                        hint: up-limit-invalid
+                            ? @tr("Invalid format. Use 0 or a number with K/M (e.g. 500K, 2M).")
+                            : @tr("0 = unlimited (e.g. 200K, 1M)");
+
+                        FluxTextField {
+                            width: 168px;
+                            y: (parent.height - self.height) / 2;
+                            text <=> root.setting-up-limit;
+                            placeholder: "0";
+                            invalid: up-limit-invalid;
+                            edited(v) => {
+                                root.up-limit-invalid = !root.validate-setting("max-overall-upload-limit", v);
+                            }
+                            accepted(v) => {
+                                if root.validate-setting("max-overall-upload-limit", v) {
+                                    root.up-limit-invalid = false;
+                                    root.apply-setting("max-overall-upload-limit", v);
+                                } else {
+                                    root.up-limit-invalid = true;
+                                }
+                            }
+                            focus-lost(v) => {
+                                if root.validate-setting("max-overall-upload-limit", v) {
+                                    root.up-limit-invalid = false;
+                                    root.apply-setting("max-overall-upload-limit", v);
+                                } else {
+                                    root.up-limit-invalid = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Network & BitTorrent section
+            VerticalLayout {
+                spacing: Theme.sp-2;
+                SectionHeader { text: @tr("NETWORK & BITTORRENT"); }
+
+                SettingsCard {
+                    SettingRow {
+                        label: @tr("Proxy server");
+                        hint: proxy-invalid
+                            ? @tr("Invalid proxy address. Example: http://127.0.0.1:7890")
+                            : @tr("Leave empty to disable proxy");
+
+                        FluxTextField {
+                            width: 240px;
+                            y: (parent.height - self.height) / 2;
+                            text <=> root.setting-proxy;
+                            placeholder: "http://127.0.0.1:7890";
+                            invalid: proxy-invalid;
+                            edited(v) => {
+                                root.proxy-invalid = !root.validate-setting("all-proxy", v);
+                            }
+                            accepted(v) => {
+                                if root.validate-setting("all-proxy", v) {
+                                    root.proxy-invalid = false;
+                                    root.apply-setting("all-proxy", v);
+                                } else {
+                                    root.proxy-invalid = true;
+                                }
+                            }
+                            focus-lost(v) => {
+                                if root.validate-setting("all-proxy", v) {
+                                    root.proxy-invalid = false;
+                                    root.apply-setting("all-proxy", v);
+                                } else {
+                                    root.proxy-invalid = true;
+                                }
+                            }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    SettingRow {
+                        label: @tr("Seed ratio");
+                        hint: seed-ratio-invalid
+                            ? @tr("Enter a non-negative number (e.g. 1.0 or 0).")
+                            : @tr("0 = stop seeding immediately after download completes");
+
+                        FluxTextField {
+                            width: 120px;
+                            y: (parent.height - self.height) / 2;
+                            text <=> root.setting-seed-ratio;
+                            placeholder: "1.0";
+                            invalid: seed-ratio-invalid;
+                            edited(v) => {
+                                root.seed-ratio-invalid = !root.validate-setting("seed-ratio", v);
+                            }
+                            accepted(v) => {
+                                if root.validate-setting("seed-ratio", v) {
+                                    root.seed-ratio-invalid = false;
+                                    root.apply-setting("seed-ratio", v);
+                                } else {
+                                    root.seed-ratio-invalid = true;
+                                }
+                            }
+                            focus-lost(v) => {
+                                if root.validate-setting("seed-ratio", v) {
+                                    root.seed-ratio-invalid = false;
+                                    root.apply-setting("seed-ratio", v);
+                                } else {
+                                    root.seed-ratio-invalid = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Appearance section
+            VerticalLayout {
+                spacing: Theme.sp-2;
+                SectionHeader { text: @tr("APPEARANCE"); }
+
+                SettingsCard {
+                    SettingRow {
+                        label: @tr("Theme");
+
+                        FluxSegmented3 {
+                            width: 228px;
+                            y: (parent.height - self.height) / 2;
+                            option-0: @tr("System");
+                            option-1: @tr("Light");
+                            option-2: @tr("Dark");
+                            current <=> root.theme-index;
+                            selected(idx) => { root.set-theme-mode(idx); }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    SettingRow {
+                        label: @tr("Language");
+
+                        FluxSegmented2 {
+                            width: 200px;
+                            y: (parent.height - self.height) / 2;
+                            option-0: "繁體中文";
+                            option-1: "English";
+                            current <=> root.lang-index;
+                            selected(idx) => { root.set-language(idx); }
+                        }
+                    }
+                }
+            }
+
+            // Advanced / aria2.conf sync section
+            VerticalLayout {
+                spacing: Theme.sp-2;
+                SectionHeader { text: @tr("ADVANCED CONFIGURATION"); }
+
+                SettingsCard {
+                    SettingRow {
+                        label: @tr("Configuration sync status");
+
+                        Rectangle {
+                            height: 24px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 12px;
+                            background: badge-bg;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+
+                                Text {
+                                    text: badge-text;
+                                    color: badge-fg;
+                                    font-size: Theme.fs-xs;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    VerticalLayout {
+                        padding: Theme.sp-4;
+                        spacing: Theme.sp-3;
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: @tr("Configuration file path");
+                                color: Theme.text-2;
+                                font-size: Theme.fs-xs;
+                            }
+
+                            FluxTextField {
+                                text: conf-path;
+                                read-only: true;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Theme.sp-2;
+                            alignment: start;
+
+                            FluxButton {
+                                text: @tr("Open aria2.conf");
+                                icon: @image-url("../icons/file-open.svg");
+                                has-icon: true;
+                                variant: ButtonVariant.primary;
+                                clicked => { root.open-conf(); }
+                            }
+
+                            FluxButton {
+                                text: @tr("Reload Config");
+                                icon: @image-url("../icons/refresh.svg");
+                                has-icon: true;
+                                variant: ButtonVariant.secondary;
+                                clicked => { root.reload-conf(); }
+                            }
+
+                            FluxButton {
+                                text: @tr("Restart Backend");
+                                icon: @image-url("../icons/refresh.svg");
+                                has-icon: true;
+                                variant: sync-status == SyncStatus.restart-required
+                                    ? ButtonVariant.primary
+                                    : ButtonVariant.secondary;
+                                clicked => { root.restart-backend(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

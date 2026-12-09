@@ -1,0 +1,177 @@
+import { TextEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { FluxButton, FluxIconButton, ButtonVariant } from "controls.slint";
+
+export component NewTaskDialog inherits Rectangle {
+    in-out property <bool> open: false;
+    in-out property <string> uris-text: "";
+    in-out property <string> torrent-path: "";
+    in-out property <string> torrent-name: "";
+    in-out property <string> save-dir: "";
+    in property <string> default-dir: "";
+
+    callback pick-torrent();
+    callback pick-save-dir();
+    callback submit(string, string, string);
+
+    public function focus-input() {
+        uri-edit.focus();
+    }
+
+    background: Theme.scrim;
+
+    // Absorb clicks behind modal card
+    TouchArea {
+        clicked => { root.open = false; }
+    }
+
+    Rectangle {
+        width: 520px;
+        height: 368px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.surface;
+
+        // Prevent clicks inside card from dismissing modal
+        TouchArea {}
+
+        VerticalLayout {
+            padding: Theme.sp-5;
+            spacing: Theme.sp-3;
+
+            HorizontalLayout {
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("New Download Task");
+                    color: Theme.text;
+                    font-size: Theme.fs-lg;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                FluxIconButton {
+                    icon: @image-url("../icons/close.svg");
+                    clicked => { root.open = false; }
+                }
+            }
+
+            Text {
+                text: @tr("HTTP/HTTPS URLs or Magnet links (one per line)");
+                color: Theme.text-2;
+                font-size: Theme.fs-sm;
+            }
+
+            uri-edit := TextEdit {
+                vertical-stretch: 1;
+                text <=> root.uris-text;
+                placeholder-text: @tr("https://example.com/file.iso\nmagnet:?xt=urn:btih:...");
+                font-size: Theme.fs-md;
+            }
+
+            // .torrent file selector
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+
+                FluxButton {
+                    text: @tr("Choose .torrent file…");
+                    icon: @image-url("../icons/torrent.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.secondary;
+                    compact: true;
+                    clicked => { root.pick-torrent(); }
+                }
+
+                if torrent-name != "": Rectangle {
+                    horizontal-stretch: 1;
+                    height: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.accent-soft;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 4px;
+                        spacing: 4px;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: torrent-name;
+                            color: Theme.accent;
+                            font-size: Theme.fs-sm;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        FluxIconButton {
+                            icon: @image-url("../icons/close.svg");
+                            clicked => {
+                                root.torrent-path = "";
+                                root.torrent-name = "";
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Save location row
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+
+                Text {
+                    text: @tr("Save to");
+                    color: Theme.text-2;
+                    font-size: Theme.fs-sm;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: save-dir != "" ? save-dir : default-dir;
+                    color: Theme.text;
+                    font-size: Theme.fs-sm;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                FluxButton {
+                    text: @tr("Change…");
+                    variant: ButtonVariant.secondary;
+                    compact: true;
+                    clicked => { root.pick-save-dir(); }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+                alignment: end;
+
+                FluxButton {
+                    text: @tr("Cancel");
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.open = false; }
+                }
+
+                FluxButton {
+                    text: @tr("Download");
+                    variant: ButtonVariant.primary;
+                    enabled: uris-text != "" || torrent-path != "";
+                    clicked => {
+                        root.submit(root.uris-text, root.torrent-path, root.save-dir);
+                        root.uris-text = "";
+                        root.torrent-path = "";
+                        root.torrent-name = "";
+                        root.save-dir = "";
+                        root.open = false;
+                    }
+                }
+            }
+        }
+    }
+}

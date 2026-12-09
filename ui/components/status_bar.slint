@@ -1,0 +1,89 @@
+import { Theme, BackendStatus } from "../theme.slint";
+
+export component StatusBar inherits Rectangle {
+    in property <string> down-speed: "0 B/s";
+    in property <string> up-speed: "0 B/s";
+    in property <int> active-count: 0;
+    in property <BackendStatus> backend-status: BackendStatus.starting;
+    in property <string> aria2-version: "";
+
+    height: 28px;
+    background: Theme.sidebar;
+
+    // Top 1px divider
+    Rectangle {
+        y: 0;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    property <color> dot-color: backend-status == BackendStatus.connected ? Theme.success
+        : (backend-status == BackendStatus.starting || backend-status == BackendStatus.restarting) ? Theme.warning
+        : Theme.danger;
+
+    property <string> status-label: backend-status == BackendStatus.connected
+            ? (aria2-version != "" ? @tr("aria2 {0}", aria2-version) : @tr("Connected"))
+        : backend-status == BackendStatus.starting ? @tr("Starting aria2…")
+        : backend-status == BackendStatus.restarting ? @tr("Restarting aria2…")
+        : backend-status == BackendStatus.not-found ? @tr("aria2c not found")
+        : backend-status == BackendStatus.start-failed ? @tr("Start failed")
+        : @tr("Disconnected");
+
+    HorizontalLayout {
+        padding-left: Theme.sp-4;
+        padding-right: Theme.sp-4;
+        spacing: Theme.sp-4;
+
+        HorizontalLayout {
+            spacing: Theme.sp-3;
+            alignment: start;
+
+            Text {
+                text: "↓ " + down-speed;
+                color: Theme.text-2;
+                font-size: Theme.fs-xs;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: "↑ " + up-speed;
+                color: Theme.text-2;
+                font-size: Theme.fs-xs;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+
+            if active-count > 0: Text {
+                text: @tr("{0} active", active-count);
+                color: Theme.text-3;
+                font-size: Theme.fs-xs;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                background: dot-color;
+                animate background { duration: Theme.anim; }
+            }
+
+            Text {
+                text: status-label;
+                color: Theme.text-2;
+                font-size: Theme.fs-xs;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

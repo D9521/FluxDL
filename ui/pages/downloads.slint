@@ -1,0 +1,84 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, TaskRowData } from "../theme.slint";
+import { TaskRow } from "../components/task_row.slint";
+import { FluxButton, ButtonVariant } from "../components/controls.slint";
+
+export component DownloadsPage inherits Rectangle {
+    in property <[TaskRowData]> tasks;
+    in property <bool> backend-connected: false;
+    callback pause(string);
+    callback resume(string);
+    callback reveal-folder(string);
+    callback request-delete(string, string);
+    callback new-task();
+
+    background: Theme.bg;
+
+    if tasks.length == 0: VerticalLayout {
+        alignment: center;
+        spacing: Theme.sp-3;
+
+        Rectangle {
+            width: 52px;
+            height: 52px;
+            x: (parent.width - self.width) / 2;
+            border-radius: 14px;
+            background: Theme.accent-soft;
+
+            Image {
+                source: @image-url("../icons/download.svg");
+                width: 24px;
+                height: 24px;
+                colorize: Theme.accent;
+            }
+        }
+
+        Text {
+            text: @tr("No active downloads");
+            color: Theme.text;
+            font-size: Theme.fs-lg;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: @tr("Add an HTTP/HTTPS URL, Magnet link, or .torrent file to begin.");
+            color: Theme.text-2;
+            font-size: Theme.fs-md;
+            horizontal-alignment: center;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            padding-top: Theme.sp-2;
+
+            FluxButton {
+                text: @tr("New Task");
+                icon: @image-url("../icons/plus.svg");
+                has-icon: true;
+                variant: ButtonVariant.primary;
+                enabled: backend-connected;
+                clicked => { root.new-task(); }
+            }
+        }
+    }
+
+    if tasks.length > 0: VerticalLayout {
+        padding-left: Theme.sp-4;
+        padding-right: Theme.sp-4;
+        padding-top: Theme.sp-2;
+        padding-bottom: Theme.sp-2;
+
+        ListView {
+            vertical-stretch: 1;
+            for item in tasks: TaskRow {
+                task: item;
+                is-completed-page: false;
+                pause(gid) => { root.pause(gid); }
+                resume(gid) => { root.resume(gid); }
+                reveal-folder(path) => { root.reveal-folder(path); }
+                request-delete(gid, name) => { root.request-delete(gid, name); }
+            }
+        }
+    }
+}

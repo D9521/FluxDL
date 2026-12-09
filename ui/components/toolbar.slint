@@ -1,0 +1,92 @@
+import { Theme, NavPage } from "../theme.slint";
+import { FluxButton, ButtonVariant } from "controls.slint";
+
+export component Toolbar inherits Rectangle {
+    in property <NavPage> current-page: NavPage.downloads;
+    in property <bool> has-downloads: false;
+    in property <bool> backend-connected: false;
+    callback new-task();
+    callback resume-all();
+    callback pause-all();
+
+    height: 54px;
+    background: Theme.bg;
+
+    // Bottom 1px divider
+    Rectangle {
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.sp-5;
+        padding-right: Theme.sp-5;
+        spacing: Theme.sp-2;
+
+        Text {
+            horizontal-stretch: 1;
+            text: current-page == NavPage.downloads ? @tr("Downloads")
+                : current-page == NavPage.completed ? @tr("Completed")
+                : @tr("Settings");
+            color: Theme.text;
+            font-size: Theme.fs-xl;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+
+        if current-page == NavPage.downloads: HorizontalLayout {
+            spacing: Theme.sp-2;
+            alignment: end;
+
+            FluxButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("Resume All");
+                icon: @image-url("../icons/play.svg");
+                has-icon: true;
+                variant: ButtonVariant.secondary;
+                compact: true;
+                enabled: backend-connected && has-downloads;
+                clicked => { root.resume-all(); }
+            }
+
+            FluxButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("Pause All");
+                icon: @image-url("../icons/pause.svg");
+                has-icon: true;
+                variant: ButtonVariant.secondary;
+                compact: true;
+                enabled: backend-connected && has-downloads;
+                clicked => { root.pause-all(); }
+            }
+
+            FluxButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("New Task");
+                icon: @image-url("../icons/plus.svg");
+                has-icon: true;
+                variant: ButtonVariant.primary;
+                compact: true;
+                enabled: backend-connected;
+                clicked => { root.new-task(); }
+            }
+        }
+
+        if current-page == NavPage.completed: HorizontalLayout {
+            alignment: end;
+
+            FluxButton {
+                y: (parent.height - self.height) / 2;
+                text: @tr("New Task");
+                icon: @image-url("../icons/plus.svg");
+                has-icon: true;
+                variant: ButtonVariant.primary;
+                compact: true;
+                enabled: backend-connected;
+                clicked => { root.new-task(); }
+            }
+        }
+    }
+}

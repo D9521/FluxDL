@@ -1,0 +1,77 @@
+import { Theme } from "../theme.slint";
+import { FluxButton, FluxCheckbox, ButtonVariant } from "controls.slint";
+
+export component ConfirmDeleteDialog inherits Rectangle {
+    in-out property <bool> open: false;
+    in property <string> task-gid: "";
+    in property <string> task-name: "";
+    in-out property <bool> delete-files: false;
+
+    callback confirm(string, bool);
+
+    background: Theme.scrim;
+
+    TouchArea {
+        clicked => { root.open = false; }
+    }
+
+    Rectangle {
+        width: 420px;
+        height: 204px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.surface;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: Theme.sp-5;
+            spacing: Theme.sp-3;
+
+            Text {
+                text: @tr("Delete Task");
+                color: Theme.text;
+                font-size: Theme.fs-lg;
+                font-weight: 600;
+            }
+
+            Text {
+                text: @tr("Are you sure you want to delete \"{0}\"?", task-name);
+                color: Theme.text-2;
+                font-size: Theme.fs-md;
+                wrap: word-wrap;
+            }
+
+            FluxCheckbox {
+                checked <=> root.delete-files;
+                label: @tr("Also delete local files");
+            }
+
+            Rectangle { vertical-stretch: 1; }
+
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+                alignment: end;
+
+                FluxButton {
+                    text: @tr("Cancel");
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.open = false; }
+                }
+
+                FluxButton {
+                    text: @tr("Delete");
+                    variant: ButtonVariant.danger;
+                    clicked => {
+                        root.confirm(root.task-gid, root.delete-files);
+                        root.delete-files = false;
+                        root.open = false;
+                    }
+                }
+            }
+        }
+    }
+}

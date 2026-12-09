@@ -1,0 +1,144 @@
+import { Palette } from "std-widgets.slint";
+
+export enum ThemeMode {
+    system,
+    light,
+    dark,
+}
+
+export enum NavPage {
+    downloads,
+    completed,
+    settings,
+}
+
+export enum TaskState {
+    active,
+    waiting,
+    paused,
+    error,
+    complete,
+}
+
+export enum TaskKind {
+    http,
+    bt,
+    magnet,
+}
+
+export enum BackendStatus {
+    starting,
+    connected,
+    not-found,
+    start-failed,
+    disconnected,
+    restarting,
+}
+
+export enum SyncStatus {
+    synced,
+    saving,
+    restart-required,
+    conf-error,
+    backend-pending,
+}
+
+export enum ConfErrorKind {
+    none,
+    missing-equals,
+    empty-key,
+    indented-comment,
+    bad-value,
+}
+
+export enum NoticeKind {
+    none,
+    task-added,
+    add-failed,
+    delete-files-failed,
+    config-reloaded,
+    invalid-setting,
+}
+
+export struct TaskRowData {
+    gid: string,
+    name: string,
+    state: TaskState,
+    progress: float,
+    completed: string,
+    total: string,
+    speed: string,
+    eta: string,
+    kind: TaskKind,
+    path: string,
+    dir: string,
+    error-code: string,
+}
+
+export global Theme {
+    in-out property <ThemeMode> mode: ThemeMode.system;
+    in-out property <bool> system-dark: false;
+    out property <bool> dark: mode == ThemeMode.dark
+        || (mode == ThemeMode.system
+            && (Palette.color-scheme == ColorScheme.dark
+                || (Palette.color-scheme == ColorScheme.unknown && system-dark)));
+
+    // Core surface & neutral tokens (Linear / macOS System Settings inspired)
+    out property <color> bg: dark ? #0F0F11 : #FBFBFC;
+    out property <color> sidebar: dark ? #151518 : #F4F4F6;
+    out property <color> surface: dark ? #1A1A1E : #FFFFFF;
+    out property <color> surface-hover: dark ? #222227 : #F2F2F5;
+    out property <color> surface-pressed: dark ? #28282E : #EAEAEF;
+    out property <color> input-bg: dark ? #141417 : #FFFFFF;
+    out property <color> border: dark ? #2A2A30 : #E6E6EA;
+    out property <color> border-strong: dark ? #3A3A44 : #D4D4DC;
+
+    // Typography tokens
+    out property <color> text: dark ? #EDEDEF : #1B1B1F;
+    out property <color> text-2: dark ? #A0A0AB : #6B6B76;
+    out property <color> text-3: dark ? #6E6E78 : #9A9AA5;
+
+    // Single primary accent (indigo)
+    out property <color> accent: dark ? #6E79E8 : #5E6AD2;
+    out property <color> accent-hover: dark ? #808AF0 : #4F5BC4;
+    out property <color> accent-soft: dark ? #6E79E824 : #5E6AD21F;
+    out property <color> accent-text: #FFFFFF;
+
+    // Semantic tokens
+    out property <color> success: dark ? #3FB27F : #26A269;
+    out property <color> success-soft: dark ? #3FB27F22 : #26A2691C;
+    out property <color> warning: dark ? #F0A020 : #D68A00;
+    out property <color> warning-soft: dark ? #F0A02022 : #D68A001C;
+    out property <color> danger: dark ? #F2555A : #E5484D;
+    out property <color> danger-hover: dark ? #FF6B70 : #D13A3F;
+    out property <color> danger-soft: dark ? #F2555A22 : #E5484D1C;
+
+    // Overlays & tracks
+    out property <color> progress-track: dark ? #26262D : #E9E9EE;
+    out property <color> scrim: dark ? #00000099 : #0000004D;
+    out property <color> toast-bg: dark ? #232329 : #1B1B1F;
+    out property <color> toast-text: #F5F5F7;
+
+    // Spacing scale
+    out property <length> sp-1: 4px;
+    out property <length> sp-2: 8px;
+    out property <length> sp-3: 12px;
+    out property <length> sp-4: 16px;
+    out property <length> sp-5: 24px;
+    out property <length> sp-6: 32px;
+
+    // Radius scale
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 10px;
+
+    // Font sizes
+    out property <length> fs-xs: 11px;
+    out property <length> fs-sm: 12px;
+    out property <length> fs-md: 13px;
+    out property <length> fs-lg: 15px;
+    out property <length> fs-xl: 20px;
+
+    // Motion
+    out property <duration> anim: 120ms;
+}
