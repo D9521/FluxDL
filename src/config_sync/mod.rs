@@ -89,6 +89,7 @@ impl From<io::Error> for ConfigError {
 pub struct ConfigSync {
     path: PathBuf,
     doc: ConfDocument,
+    disk_doc: ConfDocument,
     last_content: String,
     last_valid: BTreeMap<String, String>,
 }
@@ -98,17 +99,18 @@ impl ConfigSync {
     /// rather than failing the load, so the UI can prompt the user to fix them.
     pub fn load(path: &Path) -> io::Result<Self> {
         let content = fs::read_to_string(path)?;
-        let doc = ConfDocument::parse(&content);
-        let bad = collect_bad_values(&doc);
+        let parsed = ConfDocument::parse(&content);
+        let bad = collect_bad_values(&parsed);
 
-        let mut last_valid = doc.effective();
+        let mut last_valid = parsed.effective();
         for (bad_key, _) in &bad {
             last_valid.remove(bad_key);
         }
 
         Ok(Self {
             path: path.to_path_buf(),
-            doc,
+            doc: parsed.clone(),
+            disk_doc: parsed,
             last_content: content,
             last_valid,
         })
@@ -129,17 +131,18 @@ impl ConfigSync {
         ui_settings_from_map(&self.last_valid)
     }
 
-    /// Returns syntax issues detected in the current parsed document.
+    /// Returns syntax issues detected in the latest parsed on-disk document.
     pub fn issues(&self) -> Vec<ParseIssue> {
-        self.doc.issues()
+        self.disk_doc.issues()
     }
 
-    /// Returns invalid whitelist values `(key, 1-based line)` in the current parsed document.
+    /// Returns invalid whitelist values `(key, 1-based line)` in the latest parsed on-disk document.
     pub fn bad_values(&self) -> Vec<(String, usize)> {
-        collect_bad_values(&self.doc)
+        collect_bad_values(&self.disk_doc)
     }
 
-    /// Validates all UI changes first, patches `aria2.conf` atomically once, and reports hot/restart keys.
+    /// Validates all UI changes first, patches the latest on-disk `aria2.conf` atomically once,
+    /// and reports hot/restart keys without clobbering unapplied or invalid external edits.
     pub fn apply_ui_changes(
         &mut self,
         changes: &[(&str, Option<&str>)],
@@ -156,39 +159,76 @@ impl ConfigSync {
             }
         }
 
-        let mut next_doc = self.doc.clone();
+        // Always patch against the current on-disk file so mid-edit or un-debounced user changes are preserved.
+        let (disk_text, file_missing) = match fs::read_to_string(&self.path) {
+            Ok(text) => (text, false),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (self.doc.render(), true),
+            Err(err) => return Err(ConfigError::Io(err)),
+        };
+
+        let mut base_doc = ConfDocument::parse(&disk_text);
         for &(key, maybe_val) in changes {
             match maybe_val {
                 Some(val) => {
-                    next_doc.set(key, val).map_err(|error| ConfigError::Patch {
+                    base_doc.set(key, val).map_err(|error| ConfigError::Patch {
                         key: key.to_string(),
                         error,
                     })?;
                 }
                 None => {
-                    next_doc.unset(key);
+                    base_doc.unset(key);
                 }
             }
         }
 
-        let next_content = next_doc.render();
-        if next_content != self.last_content {
+        let next_content = base_doc.render();
+        if file_missing || next_content != disk_text {
             atomic::atomic_write(&self.path, next_content.as_bytes())?;
         }
-
-        let next_valid = next_doc.effective();
-        let (hot, restart_required) = diff_changes(&self.last_valid, &next_valid);
-        let ui = ui_settings_from_map(&next_valid);
-
-        self.doc = next_doc;
         self.last_content = next_content;
-        self.last_valid = next_valid;
 
-        Ok(UiApplyResult {
-            hot,
-            restart_required,
-            ui,
-        })
+        let issues = base_doc.issues();
+        let bad_values = collect_bad_values(&base_doc);
+
+        if issues.is_empty() && bad_values.is_empty() {
+            let next_valid = base_doc.effective();
+            let (hot, restart_required) = diff_changes(&self.last_valid, &next_valid);
+            let ui = ui_settings_from_map(&next_valid);
+
+            self.doc = base_doc.clone();
+            self.disk_doc = base_doc;
+            self.last_valid = next_valid;
+
+            Ok(UiApplyResult {
+                hot,
+                restart_required,
+                ui,
+            })
+        } else {
+            // File still contains user syntax/value errors: keep `self.doc` at last valid state,
+            // update `disk_doc` for banner accuracy, and apply only the patched whitelist keys.
+            let old_valid = self.last_valid.clone();
+            for &(key, maybe_val) in changes {
+                match maybe_val {
+                    Some(val) => {
+                        self.last_valid.insert(key.to_string(), val.to_string());
+                    }
+                    None => {
+                        self.last_valid.remove(key);
+                    }
+                }
+            }
+
+            let (hot, restart_required) = diff_changes(&old_valid, &self.last_valid);
+            let ui = ui_settings_from_map(&self.last_valid);
+            self.disk_doc = base_doc;
+
+            Ok(UiApplyResult {
+                hot,
+                restart_required,
+                ui,
+            })
+        }
     }
 
     /// Re-reads `aria2.conf` from disk, suppressing self-writes and rejecting invalid edits while
@@ -204,7 +244,8 @@ impl ConfigSync {
         let bad_values = collect_bad_values(&next_doc);
 
         if !issues.is_empty() || !bad_values.is_empty() {
-            // Track latest observed content so reverting back to the prior valid text triggers Applied.
+            // Track latest observed content and disk_doc while keeping last valid `doc`/`last_valid`.
+            self.disk_doc = next_doc;
             self.last_content = content;
             return Ok(ExternalChange::Invalid { issues, bad_values });
         }
@@ -213,7 +254,8 @@ impl ConfigSync {
         let (hot, restart_required) = diff_changes(&self.last_valid, &next_valid);
         let ui = ui_settings_from_map(&next_valid);
 
-        self.doc = next_doc;
+        self.doc = next_doc.clone();
+        self.disk_doc = next_doc;
         self.last_content = content;
         self.last_valid = next_valid;
 
@@ -406,5 +448,73 @@ mod tests {
             .unwrap();
         assert_eq!(res.hot, vec![("split".to_string(), "5".to_string())]);
         assert_eq!(res.restart_required, vec!["dir".to_string()]);
+    }
+
+    #[test]
+    fn ui_changes_preserve_unprocessed_invalid_external_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("aria2.conf");
+        fs::write(&conf, "dir=D:\\dl\nsplit=16\n").unwrap();
+
+        let mut sync = ConfigSync::load(&conf).unwrap();
+
+        // Externally add an unknown option and a syntax error without calling `on_file_changed`.
+        fs::write(
+            &conf,
+            "dir=D:\\dl\nsplit=16\nunknown-custom-opt=keep-verbatim\nbroken_line_without_equals\n",
+        )
+        .unwrap();
+
+        let res = sync.apply_ui_changes(&[("split", Some("8"))]).unwrap();
+        assert_eq!(res.hot, vec![("split".to_string(), "8".to_string())]);
+        assert!(res.restart_required.is_empty());
+        assert_eq!(res.ui.values["split"], "8");
+
+        let on_disk = fs::read_to_string(&conf).unwrap();
+        assert!(on_disk.contains("unknown-custom-opt=keep-verbatim"));
+        assert!(on_disk.contains("broken_line_without_equals"));
+        assert!(on_disk.contains("split=8"));
+        assert_eq!(
+            sync.issues(),
+            vec![ParseIssue {
+                line: 4,
+                kind: IssueKind::MissingEquals,
+            }]
+        );
+        assert_eq!(sync.on_file_changed().unwrap(), ExternalChange::Ignored);
+    }
+
+    #[test]
+    fn ui_changes_preserve_unprocessed_valid_external_edits_and_include_in_hot() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("aria2.conf");
+        fs::write(&conf, "dir=D:\\dl\nsplit=16\nmax-concurrent-downloads=5\n").unwrap();
+
+        let mut sync = ConfigSync::load(&conf).unwrap();
+
+        // Externally write valid edits during the debounce window without calling `on_file_changed`.
+        fs::write(
+            &conf,
+            "dir=D:\\dl\nsplit=16\nmax-concurrent-downloads=3\nmax-tries=9\n",
+        )
+        .unwrap();
+
+        let res = sync.apply_ui_changes(&[("split", Some("8"))]).unwrap();
+        let on_disk = fs::read_to_string(&conf).unwrap();
+        assert!(on_disk.contains("max-tries=9"));
+        assert!(on_disk.contains("max-concurrent-downloads=3"));
+        assert!(on_disk.contains("split=8"));
+        assert!(
+            res.hot
+                .contains(&("max-concurrent-downloads".to_string(), "3".to_string()))
+        );
+        assert!(
+            res.hot
+                .contains(&("max-tries".to_string(), "9".to_string()))
+        );
+        assert!(res.hot.contains(&("split".to_string(), "8".to_string())));
+        assert_eq!(res.ui.values["max-concurrent-downloads"], "3");
+        assert_eq!(res.ui.values["split"], "8");
+        assert_eq!(sync.on_file_changed().unwrap(), ExternalChange::Ignored);
     }
 }
