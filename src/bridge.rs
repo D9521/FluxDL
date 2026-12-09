@@ -1,10 +1,9 @@
-//! Bridge between the background controller (`UiEvent` / `Command`) and the Slint `MainWindow`.
+//! Bridge between the background controller (`UiEvent` / `Command`), system tray, and Slint `MainWindow`.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use fluxdl::app::command::Command;
 use fluxdl::app::event::{
@@ -19,37 +18,69 @@ use fluxdl::view::diff::{DiffPlan, plan};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::tray::SystemTray;
 use crate::ui_gen::{
     BackendStatus, ConfErrorKind, MainWindow, NoticeKind, SyncStatus, TaskKind, TaskRowData,
     TaskState,
 };
 
-struct SnapshotDiffState {
-    downloading: Vec<TaskView>,
-    completed: Vec<TaskView>,
+/// Shared runtime UI state synchronized between callbacks, event sink, and tray actions.
+pub struct SharedUiState {
+    pub prefs: UiPrefs,
+    pub active_conf_path: PathBuf,
+    pub search_query: String,
+    pub raw_downloading: Vec<TaskView>,
+    pub raw_completed: Vec<TaskView>,
+    pub shown_downloading: Vec<TaskView>,
+    pub shown_completed: Vec<TaskView>,
+}
+
+impl SharedUiState {
+    pub fn new(initial_prefs: UiPrefs, initial_conf: PathBuf) -> Self {
+        Self {
+            prefs: initial_prefs,
+            active_conf_path: initial_conf,
+            search_query: String::new(),
+            raw_downloading: Vec::new(),
+            raw_completed: Vec::new(),
+            shown_downloading: Vec::new(),
+            shown_completed: Vec::new(),
+        }
+    }
 }
 
 /// Event sink forwarding [`UiEvent`] safely onto the Slint UI event loop via `Weak`.
 pub struct SlintUiSink {
     weak: Weak<MainWindow>,
-    prev: Mutex<SnapshotDiffState>,
+    shared: Arc<Mutex<SharedUiState>>,
+    tray: Arc<Mutex<Option<SystemTray>>>,
 }
 
 impl SlintUiSink {
-    pub fn new(weak: Weak<MainWindow>) -> Self {
-        Self {
-            weak,
-            prev: Mutex::new(SnapshotDiffState {
-                downloading: Vec::new(),
-                completed: Vec::new(),
-            }),
-        }
+    pub fn new(
+        weak: Weak<MainWindow>,
+        shared: Arc<Mutex<SharedUiState>>,
+        tray: Arc<Mutex<Option<SystemTray>>>,
+    ) -> Self {
+        Self { weak, shared, tray }
     }
 }
 
 enum ModelUpdate {
     Rebuild(Vec<TaskView>),
     Patch(Vec<(usize, TaskView)>),
+}
+
+fn filter_tasks(tasks: &[TaskView], query: &str) -> Vec<TaskView> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return tasks.to_vec();
+    }
+    tasks
+        .iter()
+        .filter(|t| t.name.to_lowercase().contains(&q))
+        .cloned()
+        .collect()
 }
 
 fn compute_model_update(prev: &mut Vec<TaskView>, next: Vec<TaskView>) -> ModelUpdate {
@@ -75,13 +106,19 @@ impl UiSink for SlintUiSink {
                 downloading,
                 completed,
             } => {
+                let total_dl = downloading.len().min(i32::MAX as usize) as i32;
+                let total_comp = completed.len().min(i32::MAX as usize) as i32;
                 let (dl_update, comp_update) = {
                     let mut guard = self
-                        .prev
+                        .shared
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let dl = compute_model_update(&mut guard.downloading, downloading);
-                    let comp = compute_model_update(&mut guard.completed, completed);
+                    guard.raw_downloading = downloading;
+                    guard.raw_completed = completed;
+                    let filtered_dl = filter_tasks(&guard.raw_downloading, &guard.search_query);
+                    let filtered_comp = filter_tasks(&guard.raw_completed, &guard.search_query);
+                    let dl = compute_model_update(&mut guard.shown_downloading, filtered_dl);
+                    let comp = compute_model_update(&mut guard.shown_completed, filtered_comp);
                     (dl, comp)
                 };
 
@@ -93,6 +130,8 @@ impl UiSink for SlintUiSink {
                     win.set_down_speed(SharedString::from(stat.down_speed));
                     win.set_up_speed(SharedString::from(stat.up_speed));
                     win.set_active_count(stat.num_active.min(i32::MAX as u64) as i32);
+                    win.set_total_downloading_count(total_dl);
+                    win.set_total_completed_count(total_comp);
 
                     apply_model_update(win.get_downloading_tasks(), dl_update);
                     apply_model_update(win.get_completed_tasks(), comp_update);
@@ -154,6 +193,44 @@ impl UiSink for SlintUiSink {
                     apply_settings_to_window(&win, &values);
                 });
             }
+            UiEvent::ConfPathChanged { path, is_custom } => {
+                {
+                    let mut guard = self
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.active_conf_path = path.clone();
+                }
+                let weak = self.weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(win) = weak.upgrade() else {
+                        return;
+                    };
+                    win.set_conf_path(SharedString::from(path.to_string_lossy().as_ref()));
+                    win.set_conf_is_custom(is_custom);
+                });
+            }
+            UiEvent::TaskFinished { name, succeeded } => {
+                let (notify_enabled, lang) = {
+                    let guard = self
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    (guard.prefs.notify_on_complete, guard.prefs.language)
+                };
+                if notify_enabled
+                    && let Ok(tray_guard) = self.tray.lock()
+                    && let Some(tray) = tray_guard.as_ref()
+                {
+                    let title = match (lang, succeeded) {
+                        (Lang::ZhTw, true) => "下載完成",
+                        (Lang::ZhTw, false) => "下載失敗",
+                        (Lang::En, true) => "Download Complete",
+                        (Lang::En, false) => "Download Failed",
+                    };
+                    tray.notify(title, &name, !succeeded);
+                }
+            }
             UiEvent::Sync(state) => {
                 let weak = self.weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -198,6 +275,19 @@ impl UiSink for SlintUiSink {
                         Notice::TaskAdded => {
                             win.invoke_show_toast(NoticeKind::TaskAdded, SharedString::new(), 0);
                         }
+                        Notice::TaskRetried => {
+                            win.invoke_show_toast(NoticeKind::TaskRetried, SharedString::new(), 0);
+                        }
+                        Notice::CompletedCleared => {
+                            win.invoke_show_toast(
+                                NoticeKind::CompletedCleared,
+                                SharedString::new(),
+                                0,
+                            );
+                        }
+                        Notice::Copied => {
+                            win.invoke_show_toast(NoticeKind::Copied, SharedString::new(), 0);
+                        }
                         Notice::AddFailed { detail } => {
                             win.invoke_show_toast(
                                 NoticeKind::AddFailed,
@@ -215,6 +305,13 @@ impl UiSink for SlintUiSink {
                         Notice::ConfigReloaded => {
                             win.invoke_show_toast(
                                 NoticeKind::ConfigReloaded,
+                                SharedString::new(),
+                                0,
+                            );
+                        }
+                        Notice::ConfPathSwitched => {
+                            win.invoke_show_toast(
+                                NoticeKind::ConfPathSwitched,
                                 SharedString::new(),
                                 0,
                             );
@@ -242,22 +339,72 @@ impl UiSink for SlintUiSink {
 pub fn wire_window(
     window: &MainWindow,
     cmd_tx: UnboundedSender<Command>,
-    conf_path: PathBuf,
-    initial_prefs: UiPrefs,
+    exe_path: PathBuf,
+    shared: Arc<Mutex<SharedUiState>>,
+    tray: Arc<Mutex<Option<SystemTray>>>,
 ) {
     let dl_model = Rc::new(VecModel::<TaskRowData>::default());
     let comp_model = Rc::new(VecModel::<TaskRowData>::default());
     window.set_downloading_tasks(ModelRc::from(dl_model));
     window.set_completed_tasks(ModelRc::from(comp_model));
-    window.set_conf_path(SharedString::from(conf_path.to_string_lossy().as_ref()));
 
-    let prefs_state = Rc::new(RefCell::new(initial_prefs));
+    {
+        let guard = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        window.set_conf_path(SharedString::from(
+            guard.active_conf_path.to_string_lossy().as_ref(),
+        ));
+        window.set_conf_is_custom(guard.prefs.conf_path.is_some());
+        window.set_pref_close_to_tray(guard.prefs.close_to_tray);
+        window.set_pref_notify_complete(guard.prefs.notify_on_complete);
+    }
+    window.set_pref_autostart(platform::is_autostart_enabled());
 
     // Synchronous validation for settings fields.
     window.on_validate_setting(|key, val| {
         find_ui_setting(key.as_str())
             .is_some_and(|spec| validate(&spec.kind, val.as_str().trim()).is_ok())
     });
+
+    // Auto-fill clipboard URL/Magnet when opening New Task dialog if input is currently empty.
+    {
+        let weak = window.as_weak();
+        window.on_prepare_new_task(move || {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            if win.get_new_task_uris_text().trim().is_empty()
+                && let Some(clip) = platform::read_clipboard_text()
+                && let Some(urls) = platform::extract_clipboard_download_urls(&clip)
+            {
+                win.set_new_task_uris_text(SharedString::from(urls));
+            }
+        });
+    }
+
+    // Live search filtering over cached snapshots.
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(&shared);
+        window.on_search_changed(move |query| {
+            let (dl_update, comp_update) = {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.search_query = query.to_string();
+                let filtered_dl = filter_tasks(&guard.raw_downloading, &guard.search_query);
+                let filtered_comp = filter_tasks(&guard.raw_completed, &guard.search_query);
+                let dl = compute_model_update(&mut guard.shown_downloading, filtered_dl);
+                let comp = compute_model_update(&mut guard.shown_completed, filtered_comp);
+                (dl, comp)
+            };
+            if let Some(win) = weak.upgrade() {
+                apply_model_update(win.get_downloading_tasks(), dl_update);
+                apply_model_update(win.get_completed_tasks(), comp_update);
+            }
+        });
+    }
 
     // Submit new task (URLs / Magnet and/or .torrent).
     {
@@ -390,11 +537,23 @@ pub fn wire_window(
     }
     {
         let tx = cmd_tx.clone();
+        window.on_retry_task(move |gid| {
+            let _ = tx.send(Command::Retry(gid.into()));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
         window.on_remove_task(move |gid, delete_files| {
             let _ = tx.send(Command::Remove {
                 gid: gid.into(),
                 delete_files,
             });
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_clear_completed(move || {
+            let _ = tx.send(Command::ClearCompleted);
         });
     }
     {
@@ -407,6 +566,20 @@ pub fn wire_window(
         let tx = cmd_tx.clone();
         window.on_resume_all(move || {
             let _ = tx.send(Command::ResumeAll);
+        });
+    }
+
+    // Copy text to clipboard (RPC endpoint, RPC secret, task link).
+    {
+        let weak = window.as_weak();
+        window.on_copy_text(move |text| {
+            let s = text.as_str().trim();
+            if !s.is_empty()
+                && platform::copy_to_clipboard(s)
+                && let Some(win) = weak.upgrade()
+            {
+                win.invoke_show_toast(NoticeKind::Copied, SharedString::new(), 0);
+            }
         });
     }
 
@@ -451,10 +624,51 @@ pub fn wire_window(
         });
     }
 
+    // Desktop behavior preferences.
+    {
+        let tx = cmd_tx.clone();
+        let state = Arc::clone(&shared);
+        window.on_set_close_to_tray(move |enabled| {
+            let updated = {
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.prefs.close_to_tray = enabled;
+                g.prefs.clone()
+            };
+            let _ = tx.send(Command::SavePrefs(updated));
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let exe = exe_path;
+        window.on_set_autostart(move |enabled| {
+            if platform::set_autostart(enabled, &exe).is_err()
+                && let Some(win) = weak.upgrade()
+            {
+                win.set_pref_autostart(platform::is_autostart_enabled());
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let state = Arc::clone(&shared);
+        window.on_set_notify_complete(move |enabled| {
+            let updated = {
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.prefs.notify_on_complete = enabled;
+                g.prefs.clone()
+            };
+            let _ = tx.send(Command::SavePrefs(updated));
+        });
+    }
+
     // Theme & language preferences.
     {
         let tx = cmd_tx.clone();
-        let prefs = Rc::clone(&prefs_state);
+        let state = Arc::clone(&shared);
         window.on_set_theme_mode(move |idx| {
             let mode = match idx {
                 1 => ThemeMode::Light,
@@ -462,33 +676,99 @@ pub fn wire_window(
                 _ => ThemeMode::System,
             };
             let updated = {
-                let mut p = prefs.borrow_mut();
-                p.theme = mode;
-                *p
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.prefs.theme = mode;
+                g.prefs.clone()
             };
             let _ = tx.send(Command::SavePrefs(updated));
         });
     }
     {
         let tx = cmd_tx.clone();
-        let prefs = Rc::clone(&prefs_state);
+        let state = Arc::clone(&shared);
+        let tray_ref = Arc::clone(&tray);
         window.on_set_language(move |idx| {
             let lang = if idx == 1 { Lang::En } else { Lang::ZhTw };
             apply_bundled_language(lang);
+            if let Ok(t) = tray_ref.lock()
+                && let Some(tr) = t.as_ref()
+            {
+                tr.set_language(lang);
+            }
             let updated = {
-                let mut p = prefs.borrow_mut();
-                p.language = lang;
-                *p
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.prefs.language = lang;
+                g.prefs.clone()
             };
             let _ = tx.send(Command::SavePrefs(updated));
         });
     }
 
-    // Advanced config actions.
+    // Advanced config actions (open, switch custom path, reset path, reload, restart).
     {
-        let path = conf_path;
+        let state = Arc::clone(&shared);
         window.on_open_conf(move || {
+            let path = {
+                let g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.active_conf_path.clone()
+            };
             let _ = platform::open_in_editor(&path);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let state = Arc::clone(&shared);
+        window.on_pick_conf_path(move || {
+            let tx = tx.clone();
+            let state = Arc::clone(&state);
+            let _ = slint::spawn_local(async move {
+                let mut dialog =
+                    rfd::AsyncFileDialog::new().add_filter("aria2 config", &["conf", "txt"]);
+                let start_dir = {
+                    let g = state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    g.active_conf_path.parent().map(Path::to_path_buf)
+                };
+                if let Some(dir) = start_dir
+                    && dir.is_dir()
+                {
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(handle) = dialog.pick_file().await {
+                    let chosen = handle.path().to_path_buf();
+                    let updated = {
+                        let mut g = state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        g.prefs.conf_path = Some(chosen.clone());
+                        g.prefs.clone()
+                    };
+                    let _ = tx.send(Command::SavePrefs(updated));
+                    let _ = tx.send(Command::SwitchConfPath(Some(chosen)));
+                }
+            });
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let state = Arc::clone(&shared);
+        window.on_reset_conf_path(move || {
+            let updated = {
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.prefs.conf_path = None;
+                g.prefs.clone()
+            };
+            let _ = tx.send(Command::SavePrefs(updated));
+            let _ = tx.send(Command::SwitchConfPath(None));
         });
     }
     {
@@ -545,6 +825,7 @@ fn to_slint_row(v: TaskView) -> TaskRowData {
             AppTaskState::Complete => TaskState::Complete,
         },
         progress: v.progress,
+        percent: SharedString::from(v.percent),
         completed: SharedString::from(v.completed),
         total: SharedString::from(v.total),
         speed: SharedString::from(v.speed),
@@ -557,6 +838,7 @@ fn to_slint_row(v: TaskView) -> TaskRowData {
         path: SharedString::from(v.path),
         dir: SharedString::from(v.dir),
         error_code: SharedString::from(v.error_code),
+        primary_uri: SharedString::from(v.primary_uri),
     }
 }
 

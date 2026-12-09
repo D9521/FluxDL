@@ -6,8 +6,11 @@ import { FluxButton, ButtonVariant } from "../components/controls.slint";
 export component DownloadsPage inherits Rectangle {
     in property <[TaskRowData]> tasks;
     in property <bool> backend-connected: false;
+    in property <bool> is-filtered: false;
     callback pause(string);
     callback resume(string);
+    callback retry(string);
+    callback copy-link(string);
     callback reveal-folder(string);
     callback request-delete(string, string);
     callback new-task();
@@ -26,7 +29,7 @@ export component DownloadsPage inherits Rectangle {
             background: Theme.accent-soft;
 
             Image {
-                source: @image-url("../icons/download.svg");
+                source: is-filtered ? @image-url("../icons/search.svg") : @image-url("../icons/download.svg");
                 width: 24px;
                 height: 24px;
                 colorize: Theme.accent;
@@ -34,7 +37,7 @@ export component DownloadsPage inherits Rectangle {
         }
 
         Text {
-            text: @tr("No active downloads");
+            text: is-filtered ? @tr("No matching downloads") : @tr("No active downloads");
             color: Theme.text;
             font-size: Theme.fs-lg;
             font-weight: 600;
@@ -42,13 +45,15 @@ export component DownloadsPage inherits Rectangle {
         }
 
         Text {
-            text: @tr("Add an HTTP/HTTPS URL, Magnet link, or .torrent file to begin.");
+            text: is-filtered
+                ? @tr("Try a different search keyword.")
+                : @tr("Add an HTTP/HTTPS URL, Magnet link, or .torrent file to begin.");
             color: Theme.text-2;
             font-size: Theme.fs-md;
             horizontal-alignment: center;
         }
 
-        HorizontalLayout {
+        if !is-filtered: HorizontalLayout {
             alignment: center;
             padding-top: Theme.sp-2;
 
@@ -76,6 +81,8 @@ export component DownloadsPage inherits Rectangle {
                 is-completed-page: false;
                 pause(gid) => { root.pause(gid); }
                 resume(gid) => { root.resume(gid); }
+                retry(gid) => { root.retry(gid); }
+                copy-link(uri) => { root.copy-link(uri); }
                 reveal-folder(path) => { root.reveal-folder(path); }
                 request-delete(gid, name) => { root.request-delete(gid, name); }
             }

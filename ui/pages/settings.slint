@@ -2,6 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme, SyncStatus, ConfErrorKind } from "../theme.slint";
 import {
     FluxButton,
+    FluxIconButton,
     ButtonVariant,
     FluxTextField,
     FluxNumberStepper,
@@ -91,12 +92,16 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> setting-rpc-listen-all: false;
     in property <string> active-rpc-endpoint: "";
 
-    // UI preferences
+    // UI & desktop behavior preferences
     in-out property <int> theme-index: 0; // 0=system, 1=light, 2=dark
     in-out property <int> lang-index: 0;  // 0=zh_TW, 1=en
+    in-out property <bool> pref-close-to-tray: true;
+    in-out property <bool> pref-autostart: false;
+    in-out property <bool> pref-notify-complete: true;
 
     // Sync & advanced state
     in property <string> conf-path: "";
+    in property <bool> conf-is-custom: false;
     in property <SyncStatus> sync-status: SyncStatus.synced;
     in property <string> restart-keys: "";
     in property <int> conf-error-line: 0;
@@ -108,9 +113,15 @@ export component SettingsPage inherits Rectangle {
     callback pick-download-dir();
     callback apply-setting(string, string);
     callback generate-rpc-secret();
+    callback copy-text(string);
+    callback set-close-to-tray(bool);
+    callback set-autostart(bool);
+    callback set-notify-complete(bool);
     callback set-theme-mode(int);
     callback set-language(int);
     callback open-conf();
+    callback pick-conf-path();
+    callback reset-conf-path();
     callback reload-conf();
     callback restart-backend();
 
@@ -428,10 +439,22 @@ export component SettingsPage inherits Rectangle {
                         label: @tr("Active RPC endpoint");
                         hint: @tr("Use this URL in browser extensions or external web UIs");
 
-                        FluxTextField {
-                            width: 256px;
-                            text: active-rpc-endpoint;
-                            read-only: true;
+                        HorizontalLayout {
+                            spacing: Theme.sp-2;
+
+                            FluxTextField {
+                                width: 236px;
+                                text: active-rpc-endpoint;
+                                read-only: true;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                FluxIconButton {
+                                    icon: @image-url("../icons/copy.svg");
+                                    clicked => { root.copy-text(root.active-rpc-endpoint); }
+                                }
+                            }
                         }
                     }
 
@@ -480,7 +503,7 @@ export component SettingsPage inherits Rectangle {
                             spacing: Theme.sp-2;
 
                             FluxTextField {
-                                width: 204px;
+                                width: 196px;
                                 text <=> root.setting-rpc-secret;
                                 placeholder: @tr("Auto-generated");
                                 accepted(v) => {
@@ -488,6 +511,14 @@ export component SettingsPage inherits Rectangle {
                                 }
                                 focus-lost(v) => {
                                     root.apply-setting("rpc-secret", v);
+                                }
+                            }
+
+                            if root.setting-rpc-secret != "": VerticalLayout {
+                                alignment: center;
+                                FluxIconButton {
+                                    icon: @image-url("../icons/copy.svg");
+                                    clicked => { root.copy-text(root.setting-rpc-secret); }
                                 }
                             }
 
@@ -571,6 +602,48 @@ export component SettingsPage inherits Rectangle {
                 }
             }
 
+            // Behavior section
+            VerticalLayout {
+                spacing: Theme.sp-2;
+                SectionHeader { text: @tr("BEHAVIOR"); }
+
+                SettingsCard {
+                    SettingRow {
+                        label: @tr("Minimize to system tray on close");
+                        hint: @tr("Keep running in the background when closing the window; quit from the tray menu");
+
+                        FluxSwitch {
+                            checked <=> root.pref-close-to-tray;
+                            toggled(on) => { root.set-close-to-tray(on); }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    SettingRow {
+                        label: @tr("Launch at system startup");
+                        hint: @tr("Start minimized in the system tray when signing in to Windows");
+
+                        FluxSwitch {
+                            checked <=> root.pref-autostart;
+                            toggled(on) => { root.set-autostart(on); }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    SettingRow {
+                        label: @tr("Notify when downloads finish");
+                        hint: @tr("Show a system notification when a download completes or fails");
+
+                        FluxSwitch {
+                            checked <=> root.pref-notify-complete;
+                            toggled(on) => { root.set-notify-complete(on); }
+                        }
+                    }
+                }
+            }
+
             // Appearance section
             VerticalLayout {
                 spacing: Theme.sp-2;
@@ -642,16 +715,41 @@ export component SettingsPage inherits Rectangle {
                         spacing: Theme.sp-3;
 
                         VerticalLayout {
-                            spacing: 4px;
+                            spacing: 6px;
                             Text {
                                 text: @tr("Configuration file path");
                                 color: Theme.text-2;
                                 font-size: Theme.fs-xs;
                             }
 
-                            FluxTextField {
-                                text: conf-path;
-                                read-only: true;
+                            HorizontalLayout {
+                                spacing: Theme.sp-2;
+
+                                FluxTextField {
+                                    horizontal-stretch: 1;
+                                    text: conf-path;
+                                    read-only: true;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluxButton {
+                                        text: @tr("Change…");
+                                        variant: ButtonVariant.secondary;
+                                        compact: true;
+                                        clicked => { root.pick-conf-path(); }
+                                    }
+                                }
+
+                                if conf-is-custom: VerticalLayout {
+                                    alignment: center;
+                                    FluxButton {
+                                        text: @tr("Reset");
+                                        variant: ButtonVariant.secondary;
+                                        compact: true;
+                                        clicked => { root.reset-conf-path(); }
+                                    }
+                                }
                             }
                         }
 

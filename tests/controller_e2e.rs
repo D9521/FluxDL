@@ -47,6 +47,7 @@ async fn controller_lifecycle_apply_setting_and_clean_shutdown() {
             data_dir: data_dir.clone(),
             exe_dir,
             download_dir,
+            conf_override: None,
         },
         rx,
         sink.clone(),

@@ -1,6 +1,7 @@
 //! Structured events emitted from the background controller to the UI layer.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// Event sink implemented by the UI bridge (or a mock collector in tests).
 pub trait UiSink: Send + 'static {
@@ -18,6 +19,14 @@ pub enum UiEvent {
     Backend(BackendState),
     Settings(BTreeMap<&'static str, String>),
     Sync(SyncState),
+    ConfPathChanged {
+        path: PathBuf,
+        is_custom: bool,
+    },
+    TaskFinished {
+        name: String,
+        succeeded: bool,
+    },
     Notice(Notice),
     ShutdownComplete,
 }
@@ -56,6 +65,7 @@ pub struct TaskView {
     pub name: String,
     pub state: TaskState,
     pub progress: f32,
+    pub percent: String,
     pub completed: String,
     pub total: String,
     pub speed: String,
@@ -65,6 +75,8 @@ pub struct TaskView {
     pub path: String,
     pub dir: String,
     pub error_code: String,
+    /// Original download URI or magnet link for one-click copy / retry.
+    pub primary_uri: String,
 }
 
 /// Lifecycle state of the managed `aria2c` backend.
@@ -105,8 +117,12 @@ pub enum SyncState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     TaskAdded,
+    TaskRetried,
+    CompletedCleared,
+    Copied,
     AddFailed { detail: String },
     DeleteFilesFailed { count: usize },
     ConfigReloaded,
+    ConfPathSwitched,
     InvalidSetting { key: String },
 }

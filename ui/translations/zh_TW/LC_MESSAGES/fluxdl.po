@@ -335,3 +335,105 @@ msgstr "監聽所有網路介面供其他裝置連線，建議先設定 RPC 密�
 
 msgid "RPC or startup settings changed. Restart backend to apply."
 msgstr "RPC 或啟動參數已儲存至 aria2.conf，請重啟後端以套用變更。"
+
+msgid "Authorization failed"
+msgstr "驗證失敗"
+
+msgid "BEHAVIOR"
+msgstr "一般行為"
+
+msgid "Clear All"
+msgstr "清除全部紀錄"
+
+msgid "Clear Completed History"
+msgstr "清除已完成紀錄"
+
+msgid "Completed history cleared"
+msgstr "已清除全部已完成紀錄"
+
+msgid "Copied to clipboard"
+msgstr "已複製到剪貼簿"
+
+msgid "Copy link"
+msgstr "複製連結"
+
+msgid "DNS resolution failed"
+msgstr "網域解析失敗（DNS）"
+
+msgid "Error"
+msgstr "下載失敗"
+
+msgid "Error ({0})"
+msgstr "錯誤 ({0})"
+
+msgid "File already exists"
+msgstr "檔案已存在"
+
+msgid "Filter by name…"
+msgstr "搜尋檔名…"
+
+msgid "HTTP response error"
+msgstr "伺服器回應錯誤"
+
+msgid "Keep running in the background when closing the window; quit from the tray menu"
+msgstr "關閉視窗時縮至右下角托盤持續在背景執行，需從托盤右鍵選單退出"
+
+msgid "Launch at system startup"
+msgstr "開機自動啟動"
+
+msgid "Minimize to system tray on close"
+msgstr "關閉視窗時最小化到系統托盤"
+
+msgid "Network error"
+msgstr "網路連線異常"
+
+msgid "No matching completed downloads"
+msgstr "找不到符合條件的已完成任務"
+
+msgid "No matching downloads"
+msgstr "找不到符合條件的下載任務"
+
+msgid "Not enough disk space"
+msgstr "磁碟空間不足"
+
+msgid "Notify when downloads finish"
+msgstr "下載完成時顯示系統通知"
+
+msgid "Open file"
+msgstr "開啟檔案"
+
+msgid "Open folder"
+msgstr "開啟所在資料夾"
+
+msgid "Pause"
+msgstr "暫停"
+
+msgid "Remove all {0} completed records from the list? Local downloaded files will NOT be deleted."
+msgstr "確定要從列表中清除全部 {0} 筆已完成紀錄嗎？本地已下載的檔案不會被刪除。"
+
+msgid "Reset"
+msgstr "重設預設"
+
+msgid "Resource not found (404)"
+msgstr "找不到檔案（404）"
+
+msgid "Resume"
+msgstr "繼續"
+
+msgid "Show a system notification when a download completes or fails"
+msgstr "任務下載完成或失敗時於右下角彈出系統提示通知"
+
+msgid "Start minimized in the system tray when signing in to Windows"
+msgstr "登入 Windows 時自動啟動並靜默縮在系統托盤"
+
+msgid "Switched aria2.conf path"
+msgstr "已切換 aria2.conf 路徑並重啟後端"
+
+msgid "Task retried"
+msgstr "已重新提交下載任務"
+
+msgid "Timed out"
+msgstr "連線逾時"
+
+msgid "Try a different search keyword."
+msgstr "請嘗試其他搜尋關鍵字。"

@@ -17,10 +17,14 @@ pub enum Command {
     },
     Pause(String),
     Resume(String),
+    /// Retries a failed task by re-submitting its original URI(s) and directory.
+    Retry(String),
     Remove {
         gid: String,
         delete_files: bool,
     },
+    /// Clears all completed download records from aria2 without deleting local files.
+    ClearCompleted,
     PauseAll,
     ResumeAll,
     /// Applies a single whitelisted setting change (`None` comments out / unsets the key).
@@ -30,6 +34,8 @@ pub enum Command {
     },
     /// Force-reloads `aria2.conf` from disk regardless of cached content.
     ReloadConfig,
+    /// Switches to a custom `aria2.conf` path (`None` resets to the default data directory path).
+    SwitchConfPath(Option<PathBuf>),
     /// Gracefully stops and restarts the managed `aria2c` backend.
     RestartBackend,
     /// Persists UI-only preferences (`ui.ini`).

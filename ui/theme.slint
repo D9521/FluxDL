@@ -54,9 +54,13 @@ export enum ConfErrorKind {
 export enum NoticeKind {
     none,
     task-added,
+    task-retried,
+    completed-cleared,
+    copied,
     add-failed,
     delete-files-failed,
     config-reloaded,
+    conf-path-switched,
     invalid-setting,
 }
 
@@ -65,6 +69,7 @@ export struct TaskRowData {
     name: string,
     state: TaskState,
     progress: float,
+    percent: string,
     completed: string,
     total: string,
     speed: string,
@@ -73,6 +78,7 @@ export struct TaskRowData {
     path: string,
     dir: string,
     error-code: string,
+    primary-uri: string,
 }
 
 export global Theme {

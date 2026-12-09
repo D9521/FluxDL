@@ -16,7 +16,7 @@ import { Toolbar } from "components/toolbar.slint";
 import { StatusBar } from "components/status_bar.slint";
 import { GlobalBanner } from "components/banner.slint";
 import { NewTaskDialog } from "components/new_task_dialog.slint";
-import { ConfirmDeleteDialog } from "components/confirm_dialog.slint";
+import { ConfirmDeleteDialog, ConfirmClearCompletedDialog } from "components/confirm_dialog.slint";
 import { DownloadsPage } from "pages/downloads.slint";
 import { CompletedPage } from "pages/completed.slint";
 import { SettingsPage } from "pages/settings.slint";
@@ -47,6 +47,9 @@ export component MainWindow inherits Window {
     in-out property <NavPage> current-page: NavPage.downloads;
     in property <[TaskRowData]> downloading-tasks: [];
     in property <[TaskRowData]> completed-tasks: [];
+    in property <int> total-downloading-count: 0;
+    in property <int> total-completed-count: 0;
+    in-out property <string> search-query: "";
 
     // Status bar
     in property <string> down-speed: "0 B/s";
@@ -58,6 +61,7 @@ export component MainWindow inherits Window {
 
     // Config sync & settings
     in property <string> conf-path: "";
+    in property <bool> conf-is-custom: false;
     in property <SyncStatus> sync-status: SyncStatus.synced;
     in property <string> restart-keys: "";
     in property <int> conf-error-line: 0;
@@ -82,9 +86,13 @@ export component MainWindow inherits Window {
     // Preferences
     in-out property <int> theme-index: 0;
     in-out property <int> lang-index: 0;
+    in-out property <bool> pref-close-to-tray: true;
+    in-out property <bool> pref-autostart: false;
+    in-out property <bool> pref-notify-complete: true;
 
-    // Dialog states (accessible by Rust for async file picker updates)
+    // Dialog states (accessible by Rust for async file picker & clipboard prefill)
     in-out property <bool> new-task-open: false;
+    in-out property <string> new-task-uris-text: "";
     in-out property <string> new-task-torrent-path: "";
     in-out property <string> new-task-torrent-name: "";
     in-out property <string> new-task-save-dir: "";
@@ -92,6 +100,7 @@ export component MainWindow inherits Window {
     property <bool> delete-dialog-open: false;
     property <string> delete-target-gid: "";
     property <string> delete-target-name: "";
+    property <bool> clear-dialog-open: false;
 
     // Toast notification
     in-out property <NoticeKind> toast-kind: NoticeKind.none;
@@ -106,6 +115,12 @@ export component MainWindow inherits Window {
         toast-visible = true;
         toast-timer.running = false;
         toast-timer.running = true;
+    }
+
+    public function open-new-task-dialog() {
+        root.prepare-new-task();
+        root.new-task-open = true;
+        new-dialog.focus-input();
     }
 
     public function reset-settings-validation() {
@@ -127,22 +142,32 @@ export component MainWindow inherits Window {
 
     // Callbacks wired to Rust
     pure callback validate-setting(string, string) -> bool;
+    callback prepare-new-task();
     callback submit-new-task(string, string, string);
     callback pick-torrent();
     callback pick-new-task-dir();
     callback pick-download-dir();
+    callback search-changed(string);
     callback pause-task(string);
     callback resume-task(string);
+    callback retry-task(string);
+    callback copy-text(string);
     callback remove-task(string, bool);
+    callback clear-completed();
     callback pause-all();
     callback resume-all();
     callback open-file(string);
     callback reveal-folder(string);
     callback apply-setting(string, string);
     callback generate-rpc-secret();
+    callback set-close-to-tray(bool);
+    callback set-autostart(bool);
+    callback set-notify-complete(bool);
     callback set-theme-mode(int);
     callback set-language(int);
     callback open-conf();
+    callback pick-conf-path();
+    callback reset-conf-path();
     callback reload-conf();
     callback restart-backend();
 
@@ -156,188 +181,251 @@ export component MainWindow inherits Window {
     }
 
     property <string> toast-text: toast-kind == NoticeKind.task-added ? @tr("Download task added")
+        : toast-kind == NoticeKind.task-retried ? @tr("Task retried")
+        : toast-kind == NoticeKind.completed-cleared ? @tr("Completed history cleared")
+        : toast-kind == NoticeKind.copied ? @tr("Copied to clipboard")
         : toast-kind == NoticeKind.add-failed ? @tr("Failed to add task: {0}", toast-detail)
         : toast-kind == NoticeKind.delete-files-failed ? @tr("{0} local file(s) could not be deleted", toast-count)
         : toast-kind == NoticeKind.config-reloaded ? @tr("Configuration reloaded")
+        : toast-kind == NoticeKind.conf-path-switched ? @tr("Switched aria2.conf path")
         : toast-kind == NoticeKind.invalid-setting ? @tr("Invalid value for {0}", toast-detail)
         : "";
 
-    HorizontalLayout {
-        Sidebar {
-            current-page <=> root.current-page;
-            downloading-count: root.downloading-tasks.length;
-            completed-count: root.completed-tasks.length;
-            sync-status: root.sync-status;
-            toggle-theme => {
-                if Theme.dark {
-                    root.theme-index = 1;
-                    root.apply-color-scheme(1);
-                    root.set-theme-mode(1);
-                } else {
-                    root.theme-index = 2;
-                    root.apply-color-scheme(2);
-                    root.set-theme-mode(2);
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                if root.new-task-open {
+                    root.new-task-open = false;
+                    return accept;
+                }
+                if root.delete-dialog-open {
+                    root.delete-dialog-open = false;
+                    return accept;
+                }
+                if root.clear-dialog-open {
+                    root.clear-dialog-open = false;
+                    return accept;
                 }
             }
+            if event.modifiers.control && (event.text == "n" || event.text == "N") {
+                if !root.new-task-open && !root.delete-dialog-open && !root.clear-dialog-open
+                    && root.backend-status == BackendStatus.connected
+                {
+                    root.open-new-task-dialog();
+                    return accept;
+                }
+            }
+            if event.modifiers.control && event.text == Key.Return {
+                if root.new-task-open {
+                    new-dialog.submit-if-valid();
+                    return accept;
+                }
+            }
+            reject
         }
 
-        VerticalLayout {
-            horizontal-stretch: 1;
-
-            Toolbar {
-                current-page: root.current-page;
-                has-downloads: root.downloading-tasks.length > 0;
-                backend-connected: root.backend-status == BackendStatus.connected;
-                new-task => {
-                    root.new-task-open = true;
-                    new-dialog.focus-input();
-                }
-                resume-all => { root.resume-all(); }
-                pause-all => { root.pause-all(); }
-            }
-
-            GlobalBanner {
-                backend-status: root.backend-status;
-                backend-detail: root.backend-detail;
+        HorizontalLayout {
+            Sidebar {
+                current-page <=> root.current-page;
+                downloading-count: root.total-downloading-count;
+                completed-count: root.total-completed-count;
                 sync-status: root.sync-status;
-                conf-error-line: root.conf-error-line;
-                conf-error-kind: root.conf-error-kind;
-                conf-error-key: root.conf-error-key;
-                dismissed <=> root.banner-dismissed;
-                retry-backend => { root.restart-backend(); }
-                open-conf => { root.open-conf(); }
+                toggle-theme => {
+                    if Theme.dark {
+                        root.theme-index = 1;
+                        root.apply-color-scheme(1);
+                        root.set-theme-mode(1);
+                    } else {
+                        root.theme-index = 2;
+                        root.apply-color-scheme(2);
+                        root.set-theme-mode(2);
+                    }
+                }
             }
 
-            Rectangle {
-                vertical-stretch: 1;
-                background: Theme.bg;
+            VerticalLayout {
+                horizontal-stretch: 1;
 
-                if root.current-page == NavPage.downloads: DownloadsPage {
-                    width: parent.width;
-                    height: parent.height;
-                    tasks: root.downloading-tasks;
+                Toolbar {
+                    current-page: root.current-page;
+                    has-downloads: root.total-downloading-count > 0;
+                    has-completed: root.total-completed-count > 0;
                     backend-connected: root.backend-status == BackendStatus.connected;
-                    pause(gid) => { root.pause-task(gid); }
-                    resume(gid) => { root.resume-task(gid); }
-                    reveal-folder(path) => { root.reveal-folder(path); }
-                    request-delete(gid, name) => {
-                        root.delete-target-gid = gid;
-                        root.delete-target-name = name;
-                        root.delete-dialog-open = true;
-                    }
-                    new-task => {
-                        root.new-task-open = true;
-                        new-dialog.focus-input();
-                    }
+                    search-query <=> root.search-query;
+                    search-changed(q) => { root.search-changed(q); }
+                    new-task => { root.open-new-task-dialog(); }
+                    resume-all => { root.resume-all(); }
+                    pause-all => { root.pause-all(); }
+                    request-clear-completed => { root.clear-dialog-open = true; }
                 }
 
-                if root.current-page == NavPage.completed: CompletedPage {
-                    width: parent.width;
-                    height: parent.height;
-                    tasks: root.completed-tasks;
-                    open-file(path) => { root.open-file(path); }
-                    reveal-folder(path) => { root.reveal-folder(path); }
-                    request-delete(gid, name) => {
-                        root.delete-target-gid = gid;
-                        root.delete-target-name = name;
-                        root.delete-dialog-open = true;
-                    }
-                }
-
-                settings-page := SettingsPage {
-                    visible: root.current-page == NavPage.settings;
-                    width: parent.width;
-                    height: parent.height;
-                    setting-dir <=> root.setting-dir;
-                    setting-max-concurrent <=> root.setting-max-concurrent;
-                    setting-max-conn-per-server <=> root.setting-max-conn-per-server;
-                    setting-split <=> root.setting-split;
-                    setting-down-limit <=> root.setting-down-limit;
-                    setting-up-limit <=> root.setting-up-limit;
-                    setting-proxy <=> root.setting-proxy;
-                    setting-seed-ratio <=> root.setting-seed-ratio;
-                    setting-rpc-port <=> root.setting-rpc-port;
-                    setting-rpc-secret <=> root.setting-rpc-secret;
-                    setting-rpc-allow-origin <=> root.setting-rpc-allow-origin;
-                    setting-rpc-listen-all <=> root.setting-rpc-listen-all;
-                    active-rpc-endpoint: root.active-rpc-endpoint;
-                    theme-index <=> root.theme-index;
-                    lang-index <=> root.lang-index;
-                    conf-path: root.conf-path;
+                GlobalBanner {
+                    backend-status: root.backend-status;
+                    backend-detail: root.backend-detail;
                     sync-status: root.sync-status;
-                    restart-keys: root.restart-keys;
                     conf-error-line: root.conf-error-line;
                     conf-error-kind: root.conf-error-kind;
                     conf-error-key: root.conf-error-key;
-                    validate-setting(k, v) => { root.validate-setting(k, v) }
-                    pick-download-dir => { root.pick-download-dir(); }
-                    apply-setting(k, v) => { root.apply-setting(k, v); }
-                    generate-rpc-secret => { root.generate-rpc-secret(); }
-                    set-theme-mode(idx) => {
-                        root.apply-color-scheme(idx);
-                        root.set-theme-mode(idx);
-                    }
-                    set-language(idx) => { root.set-language(idx); }
+                    dismissed <=> root.banner-dismissed;
+                    retry-backend => { root.restart-backend(); }
                     open-conf => { root.open-conf(); }
-                    reload-conf => { root.reload-conf(); }
-                    restart-backend => { root.restart-backend(); }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Theme.bg;
+
+                    if root.current-page == NavPage.downloads: DownloadsPage {
+                        width: parent.width;
+                        height: parent.height;
+                        tasks: root.downloading-tasks;
+                        backend-connected: root.backend-status == BackendStatus.connected;
+                        is-filtered: root.search-query != "";
+                        pause(gid) => { root.pause-task(gid); }
+                        resume(gid) => { root.resume-task(gid); }
+                        retry(gid) => { root.retry-task(gid); }
+                        copy-link(uri) => { root.copy-text(uri); }
+                        reveal-folder(path) => { root.reveal-folder(path); }
+                        request-delete(gid, name) => {
+                            root.delete-target-gid = gid;
+                            root.delete-target-name = name;
+                            root.delete-dialog-open = true;
+                        }
+                        new-task => { root.open-new-task-dialog(); }
+                    }
+
+                    if root.current-page == NavPage.completed: CompletedPage {
+                        width: parent.width;
+                        height: parent.height;
+                        tasks: root.completed-tasks;
+                        is-filtered: root.search-query != "";
+                        open-file(path) => { root.open-file(path); }
+                        copy-link(uri) => { root.copy-text(uri); }
+                        reveal-folder(path) => { root.reveal-folder(path); }
+                        request-delete(gid, name) => {
+                            root.delete-target-gid = gid;
+                            root.delete-target-name = name;
+                            root.delete-dialog-open = true;
+                        }
+                    }
+
+                    settings-page := SettingsPage {
+                        visible: root.current-page == NavPage.settings;
+                        width: parent.width;
+                        height: parent.height;
+                        setting-dir <=> root.setting-dir;
+                        setting-max-concurrent <=> root.setting-max-concurrent;
+                        setting-max-conn-per-server <=> root.setting-max-conn-per-server;
+                        setting-split <=> root.setting-split;
+                        setting-down-limit <=> root.setting-down-limit;
+                        setting-up-limit <=> root.setting-up-limit;
+                        setting-proxy <=> root.setting-proxy;
+                        setting-seed-ratio <=> root.setting-seed-ratio;
+                        setting-rpc-port <=> root.setting-rpc-port;
+                        setting-rpc-secret <=> root.setting-rpc-secret;
+                        setting-rpc-allow-origin <=> root.setting-rpc-allow-origin;
+                        setting-rpc-listen-all <=> root.setting-rpc-listen-all;
+                        active-rpc-endpoint: root.active-rpc-endpoint;
+                        theme-index <=> root.theme-index;
+                        lang-index <=> root.lang-index;
+                        pref-close-to-tray <=> root.pref-close-to-tray;
+                        pref-autostart <=> root.pref-autostart;
+                        pref-notify-complete <=> root.pref-notify-complete;
+                        conf-path: root.conf-path;
+                        conf-is-custom: root.conf-is-custom;
+                        sync-status: root.sync-status;
+                        restart-keys: root.restart-keys;
+                        conf-error-line: root.conf-error-line;
+                        conf-error-kind: root.conf-error-kind;
+                        conf-error-key: root.conf-error-key;
+                        validate-setting(k, v) => { root.validate-setting(k, v) }
+                        pick-download-dir => { root.pick-download-dir(); }
+                        apply-setting(k, v) => { root.apply-setting(k, v); }
+                        generate-rpc-secret => { root.generate-rpc-secret(); }
+                        copy-text(s) => { root.copy-text(s); }
+                        set-close-to-tray(on) => { root.set-close-to-tray(on); }
+                        set-autostart(on) => { root.set-autostart(on); }
+                        set-notify-complete(on) => { root.set-notify-complete(on); }
+                        set-theme-mode(idx) => {
+                            root.apply-color-scheme(idx);
+                            root.set-theme-mode(idx);
+                        }
+                        set-language(idx) => { root.set-language(idx); }
+                        open-conf => { root.open-conf(); }
+                        pick-conf-path => { root.pick-conf-path(); }
+                        reset-conf-path => { root.reset-conf-path(); }
+                        reload-conf => { root.reload-conf(); }
+                        restart-backend => { root.restart-backend(); }
+                    }
+                }
+
+                StatusBar {
+                    down-speed: root.down-speed;
+                    up-speed: root.up-speed;
+                    active-count: root.active-count;
+                    backend-status: root.backend-status;
+                    aria2-version: root.aria2-version;
                 }
             }
-
-            StatusBar {
-                down-speed: root.down-speed;
-                up-speed: root.up-speed;
-                active-count: root.active-count;
-                backend-status: root.backend-status;
-                aria2-version: root.aria2-version;
-            }
         }
-    }
 
-    // Modal dialogs
-    new-dialog := NewTaskDialog {
-        visible: root.new-task-open;
-        width: parent.width;
-        height: parent.height;
-        open <=> root.new-task-open;
-        torrent-path <=> root.new-task-torrent-path;
-        torrent-name <=> root.new-task-torrent-name;
-        save-dir <=> root.new-task-save-dir;
-        default-dir: root.setting-dir;
-        pick-torrent => { root.pick-torrent(); }
-        pick-save-dir => { root.pick-new-task-dir(); }
-        submit(uris, torrent, dir) => { root.submit-new-task(uris, torrent, dir); }
-    }
+        // Modal dialogs
+        new-dialog := NewTaskDialog {
+            visible: root.new-task-open;
+            width: parent.width;
+            height: parent.height;
+            open <=> root.new-task-open;
+            uris-text <=> root.new-task-uris-text;
+            torrent-path <=> root.new-task-torrent-path;
+            torrent-name <=> root.new-task-torrent-name;
+            save-dir <=> root.new-task-save-dir;
+            default-dir: root.setting-dir;
+            pick-torrent => { root.pick-torrent(); }
+            pick-save-dir => { root.pick-new-task-dir(); }
+            submit(uris, torrent, dir) => { root.submit-new-task(uris, torrent, dir); }
+        }
 
-    if root.delete-dialog-open: ConfirmDeleteDialog {
-        width: parent.width;
-        height: parent.height;
-        open <=> root.delete-dialog-open;
-        task-gid: root.delete-target-gid;
-        task-name: root.delete-target-name;
-        confirm(gid, del) => { root.remove-task(gid, del); }
-    }
+        if root.delete-dialog-open: ConfirmDeleteDialog {
+            width: parent.width;
+            height: parent.height;
+            open <=> root.delete-dialog-open;
+            task-gid: root.delete-target-gid;
+            task-name: root.delete-target-name;
+            confirm(gid, del) => { root.remove-task(gid, del); }
+        }
 
-    // Floating Toast (bottom-right)
-    if root.toast-visible && root.toast-text != "": Rectangle {
-        x: parent.width - self.width - Theme.sp-4;
-        y: parent.height - self.height - 42px;
-        height: 36px;
-        border-radius: Theme.radius-md;
-        background: Theme.toast-bg;
-        border-width: 1px;
-        border-color: Theme.border;
+        if root.clear-dialog-open: ConfirmClearCompletedDialog {
+            width: parent.width;
+            height: parent.height;
+            open <=> root.clear-dialog-open;
+            count: root.total-completed-count;
+            confirm => { root.clear-completed(); }
+        }
 
-        HorizontalLayout {
-            padding-left: 14px;
-            padding-right: 14px;
+        // Floating Toast (bottom-right)
+        if root.toast-visible && root.toast-text != "": Rectangle {
+            x: parent.width - self.width - Theme.sp-4;
+            y: parent.height - self.height - 42px;
+            height: 36px;
+            border-radius: Theme.radius-md;
+            background: Theme.toast-bg;
+            border-width: 1px;
+            border-color: Theme.border;
 
-            Text {
-                text: root.toast-text;
-                color: Theme.toast-text;
-                font-size: Theme.fs-sm;
-                font-weight: 500;
-                vertical-alignment: center;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+
+                Text {
+                    text: root.toast-text;
+                    color: Theme.toast-text;
+                    font-size: Theme.fs-sm;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
             }
         }
     }

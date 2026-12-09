@@ -15,10 +15,17 @@ pub struct DataPaths {
 
 /// Resolves the FluxDL data directory.
 ///
-/// Uses `<exe_dir>/data` when a `portable` marker file exists next to the executable;
-/// otherwise falls back to `<config_dir>/FluxDL`.
+/// Uses `<exe_dir>/data` when any portable marker is present next to the executable:
+/// - `portable` (file or directory)
+/// - `portable.txt` (file)
+/// - `data/aria2.conf` (pre-existing portable data folder)
+///
+/// Otherwise falls back to `<config_dir>/FluxDL`.
 pub fn resolve_data_dir(exe_dir: &Path) -> PathBuf {
-    if exe_dir.join("portable").is_file() {
+    let portable_dir_or_file = exe_dir.join("portable").exists();
+    let portable_txt = exe_dir.join("portable.txt").is_file();
+    let existing_data_conf = exe_dir.join("data").join("aria2.conf").is_file();
+    if portable_dir_or_file || portable_txt || existing_data_conf {
         return exe_dir.join("data");
     }
     dirs::config_dir()
@@ -148,9 +155,25 @@ mod tests {
         assert_ne!(non_portable, dir.path().join("data"));
         assert!(non_portable.ends_with("FluxDL"));
 
+        // 1. Extensionless `portable` file
         fs::write(dir.path().join("portable"), b"").unwrap();
-        let portable = resolve_data_dir(dir.path());
-        assert_eq!(portable, dir.path().join("data"));
+        assert_eq!(resolve_data_dir(dir.path()), dir.path().join("data"));
+        fs::remove_file(dir.path().join("portable")).unwrap();
+
+        // 2. `portable` directory
+        fs::create_dir(dir.path().join("portable")).unwrap();
+        assert_eq!(resolve_data_dir(dir.path()), dir.path().join("data"));
+        fs::remove_dir(dir.path().join("portable")).unwrap();
+
+        // 3. `portable.txt` file
+        fs::write(dir.path().join("portable.txt"), b"").unwrap();
+        assert_eq!(resolve_data_dir(dir.path()), dir.path().join("data"));
+        fs::remove_file(dir.path().join("portable.txt")).unwrap();
+
+        // 4. Pre-existing `data/aria2.conf`
+        fs::create_dir(dir.path().join("data")).unwrap();
+        fs::write(dir.path().join("data").join("aria2.conf"), b"").unwrap();
+        assert_eq!(resolve_data_dir(dir.path()), dir.path().join("data"));
     }
 
     #[test]

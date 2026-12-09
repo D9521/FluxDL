@@ -1,6 +1,6 @@
 //! Single-actor background controller orchestrating `aria2c`, JSON-RPC polling, and `aria2.conf` sync.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -36,6 +36,8 @@ pub struct ControllerConfig {
     pub data_dir: PathBuf,
     pub exe_dir: PathBuf,
     pub download_dir: PathBuf,
+    /// Optional custom `aria2.conf` path persisted in `ui.ini`.
+    pub conf_override: Option<PathBuf>,
 }
 
 /// Computes the adaptive polling interval: 1s while tasks are active, 4s when idle.
@@ -80,6 +82,48 @@ impl SyncTracker {
     }
 }
 
+#[derive(Default)]
+struct CompletionTracker {
+    initialized: bool,
+    in_flight: HashSet<String>,
+}
+
+impl CompletionTracker {
+    fn observe(&mut self, snapshot: &Snapshot, sink: &impl UiSink) {
+        let mut next_in_flight = HashSet::new();
+        for t in snapshot.active.iter().chain(snapshot.waiting.iter()) {
+            if matches!(
+                t.status,
+                TaskStatus::Active | TaskStatus::Waiting | TaskStatus::Paused
+            ) {
+                next_in_flight.insert(t.gid.clone());
+            }
+        }
+
+        if self.initialized {
+            for t in &snapshot.stopped {
+                if self.in_flight.contains(&t.gid) {
+                    match t.status {
+                        TaskStatus::Complete => sink.emit(UiEvent::TaskFinished {
+                            name: t.display_name(),
+                            succeeded: true,
+                        }),
+                        TaskStatus::Error => sink.emit(UiEvent::TaskFinished {
+                            name: t.display_name(),
+                            succeeded: false,
+                        }),
+                        _ => {}
+                    }
+                }
+            }
+        } else {
+            self.initialized = true;
+        }
+
+        self.in_flight = next_in_flight;
+    }
+}
+
 /// Runs the background controller actor until [`Command::Shutdown`] is received or `rx` closes.
 pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink: impl UiSink) {
     let paths = match ensure_initialized(&cfg.data_dir, &cfg.download_dir) {
@@ -88,45 +132,43 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
             sink.emit(UiEvent::Backend(BackendState::StartFailed {
                 detail: err.to_string(),
             }));
-            while let Some(cmd) = rx.recv().await {
-                if matches!(cmd, Command::Shutdown) {
-                    sink.emit(UiEvent::ShutdownComplete);
-                    return;
-                }
-            }
+            drain_until_shutdown(&mut rx, &sink).await;
             return;
         }
     };
 
-    let mut config_sync = match ConfigSync::load(&paths.conf) {
+    let (active_conf_path, is_custom_conf) = match cfg.conf_override {
+        Some(custom) if custom.is_file() => (custom, true),
+        _ => (paths.conf.clone(), false),
+    };
+
+    let mut config_sync = match ConfigSync::load(&active_conf_path) {
         Ok(cs) => cs,
         Err(err) => {
             sink.emit(UiEvent::Backend(BackendState::StartFailed {
                 detail: err.to_string(),
             }));
-            while let Some(cmd) = rx.recv().await {
-                if matches!(cmd, Command::Shutdown) {
-                    sink.emit(UiEvent::ShutdownComplete);
-                    return;
-                }
-            }
+            drain_until_shutdown(&mut rx, &sink).await;
             return;
         }
     };
 
     let mut tracker = SyncTracker::new();
+    let mut completions = CompletionTracker::default();
+    sink.emit(UiEvent::ConfPathChanged {
+        path: active_conf_path.clone(),
+        is_custom: is_custom_conf,
+    });
     sink.emit(UiEvent::Settings(config_sync.ui_settings().values));
     sink.emit(UiEvent::Sync(tracker.current_state(&config_sync)));
 
-    let (raw_tx, raw_rx) = mpsc::unbounded_channel();
-    let mut watcher: Option<ConfWatcher> = watch(&paths.conf, raw_tx).ok();
-    let mut conf_rx = debounce(raw_rx, DEFAULT_DEBOUNCE);
+    let (mut watcher, mut conf_rx) = start_watcher(&active_conf_path);
 
     let mut backend = start_backend(&cfg.exe_dir, &config_sync, false, &sink).await;
     let mut poll_interval = Duration::from_secs(4);
 
     if let Some(ref mut b) = backend {
-        poll_interval = poll_once(b, &sink).await;
+        poll_interval = poll_once(b, &mut completions, &sink).await;
     }
 
     let poll_sleep = tokio::time::sleep(poll_interval);
@@ -153,7 +195,7 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
                     }
                     Command::RefreshNow => {
                         if let Some(ref mut b) = backend {
-                            poll_interval = poll_and_check(b, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, &sink).await;
                             if b.consecutive_failures >= 2 && b.process.try_wait().ok().flatten().is_some() {
                                 backend = None;
                                 sink.emit(UiEvent::Backend(BackendState::Disconnected));
@@ -165,49 +207,63 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
                     Command::AddUris { uris, dir } => {
                         handle_add_uris(&mut backend, uris, dir, &sink).await;
                         if let Some(ref mut b) = backend {
-                            poll_interval = poll_once(b, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::AddTorrent { path, dir } => {
                         handle_add_torrent(&mut backend, &path, dir, &sink).await;
                         if let Some(ref mut b) = backend {
-                            poll_interval = poll_once(b, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::Pause(gid) => {
                         if let Some(ref mut b) = backend {
                             let _ = b.rpc.pause(&gid).await;
-                            poll_interval = poll_once(b, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::Resume(gid) => {
                         if let Some(ref mut b) = backend {
                             let _ = b.rpc.unpause(&gid).await;
-                            poll_interval = poll_once(b, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_sleep.as_mut().reset(Instant::now() + poll_interval);
+                        }
+                    }
+                    Command::Retry(gid) => {
+                        handle_retry(&mut backend, &gid, &sink).await;
+                        if let Some(ref mut b) = backend {
+                            poll_interval = poll_once(b, &mut completions, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::PauseAll => {
                         if let Some(ref mut b) = backend {
                             let _ = b.rpc.pause_all().await;
-                            poll_interval = poll_once(b, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::ResumeAll => {
                         if let Some(ref mut b) = backend {
                             let _ = b.rpc.unpause_all().await;
-                            poll_interval = poll_once(b, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::Remove { gid, delete_files } => {
                         handle_remove(&mut backend, &gid, delete_files, &sink).await;
                         if let Some(ref mut b) = backend {
-                            poll_interval = poll_once(b, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_sleep.as_mut().reset(Instant::now() + poll_interval);
+                        }
+                    }
+                    Command::ClearCompleted => {
+                        handle_clear_completed(&mut backend, &sink).await;
+                        if let Some(ref mut b) = backend {
+                            poll_interval = poll_once(b, &mut completions, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
@@ -230,12 +286,52 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
                             &sink,
                         ).await;
                     }
+                    Command::SwitchConfPath(new_override) => {
+                        let (target, is_custom) = match new_override {
+                            Some(p) => (p, true),
+                            None => (paths.conf.clone(), false),
+                        };
+                        match ConfigSync::load(&target) {
+                            Ok(new_sync) => {
+                                config_sync = new_sync;
+                                watcher.take();
+                                let (w, rx_new) = start_watcher(&target);
+                                watcher = w;
+                                conf_rx = rx_new;
+                                tracker.restart_required.clear();
+                                tracker.backend_pending = false;
+
+                                sink.emit(UiEvent::ConfPathChanged {
+                                    path: target,
+                                    is_custom,
+                                });
+                                sink.emit(UiEvent::Settings(config_sync.ui_settings().values));
+                                sink.emit(UiEvent::Sync(tracker.current_state(&config_sync)));
+                                sink.emit(UiEvent::Notice(Notice::ConfPathSwitched));
+
+                                // Restart aria2c so it boots with the newly selected `--conf-path`.
+                                if let Some(mut b) = backend.take() {
+                                    sink.emit(UiEvent::Backend(BackendState::Restarting));
+                                    let _ = b.process.shutdown(&mut b.rpc).await;
+                                }
+                                backend = start_backend(&cfg.exe_dir, &config_sync, true, &sink).await;
+                                if let Some(ref mut b) = backend {
+                                    poll_interval = poll_once(b, &mut completions, &sink).await;
+                                    poll_sleep.as_mut().reset(Instant::now() + poll_interval);
+                                }
+                            }
+                            Err(err) => {
+                                sink.emit(UiEvent::Notice(Notice::AddFailed {
+                                    detail: err.to_string(),
+                                }));
+                            }
+                        }
+                    }
                     Command::RestartBackend => {
                         if let Some(mut b) = backend.take() {
                             sink.emit(UiEvent::Backend(BackendState::Restarting));
                             let _ = b.process.shutdown(&mut b.rpc).await;
                         }
-                        // Pick up latest valid config values (e.g. port / secret) before respawning.
                         let _ = config_sync.on_file_changed();
                         sink.emit(UiEvent::Settings(config_sync.ui_settings().values));
 
@@ -244,7 +340,7 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
                             tracker.restart_required.clear();
                             tracker.backend_pending = false;
                             sink.emit(UiEvent::Sync(tracker.current_state(&config_sync)));
-                            poll_interval = poll_once(b, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         } else {
                             sink.emit(UiEvent::Sync(tracker.current_state(&config_sync)));
@@ -254,7 +350,7 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
             }
             () = &mut poll_sleep, if polling_enabled => {
                 if let Some(ref mut b) = backend {
-                    poll_interval = poll_and_check(b, &sink).await;
+                    poll_interval = poll_once(b, &mut completions, &sink).await;
                     if b.consecutive_failures >= 2 && b.process.try_wait().ok().flatten().is_some() {
                         backend = None;
                         sink.emit(UiEvent::Backend(BackendState::Disconnected));
@@ -281,6 +377,22 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
     if let Some(mut b) = backend.take() {
         let _ = b.process.shutdown(&mut b.rpc).await;
     }
+}
+
+async fn drain_until_shutdown(rx: &mut UnboundedReceiver<Command>, sink: &impl UiSink) {
+    while let Some(cmd) = rx.recv().await {
+        if matches!(cmd, Command::Shutdown) {
+            sink.emit(UiEvent::ShutdownComplete);
+            return;
+        }
+    }
+}
+
+fn start_watcher(conf: &Path) -> (Option<ConfWatcher>, UnboundedReceiver<()>) {
+    let (raw_tx, raw_rx) = mpsc::unbounded_channel();
+    let watcher = watch(conf, raw_tx).ok();
+    let debounced = debounce(raw_rx, DEFAULT_DEBOUNCE);
+    (watcher, debounced)
 }
 
 async fn start_backend(
@@ -380,10 +492,15 @@ async fn start_backend(
     }
 }
 
-async fn poll_once(backend: &mut RunningBackend, sink: &impl UiSink) -> Duration {
+async fn poll_once(
+    backend: &mut RunningBackend,
+    completions: &mut CompletionTracker,
+    sink: &impl UiSink,
+) -> Duration {
     match backend.rpc.poll_snapshot().await {
         Ok(snapshot) => {
             backend.consecutive_failures = 0;
+            completions.observe(&snapshot, sink);
             let interval = next_poll_interval(snapshot.global_stat.num_active);
             emit_snapshot(snapshot, sink);
             interval
@@ -393,10 +510,6 @@ async fn poll_once(backend: &mut RunningBackend, sink: &impl UiSink) -> Duration
             Duration::from_secs(4)
         }
     }
-}
-
-async fn poll_and_check(backend: &mut RunningBackend, sink: &impl UiSink) -> Duration {
-    poll_once(backend, sink).await
 }
 
 fn emit_snapshot(snapshot: Snapshot, sink: &impl UiSink) {
@@ -429,6 +542,9 @@ fn emit_snapshot(snapshot: Snapshot, sink: &impl UiSink) {
             TaskStatus::Removed => {}
         }
     }
+
+    // Show the most recently completed downloads first.
+    completed.reverse();
 
     let mut downloading = Vec::with_capacity(
         active_rows.len() + waiting_rows.len() + paused_rows.len() + error_rows.len(),
@@ -464,6 +580,12 @@ fn to_task_view(task: DownloadStatus) -> TaskView {
         TaskKind::Http
     };
 
+    let percent = if task.total_length > 0 {
+        format!("{:.1}%", (progress * 100.0).clamp(0.0, 100.0))
+    } else {
+        String::new()
+    };
+
     let completed = format_bytes(task.completed_length);
     let total = if task.total_length > 0 {
         format_bytes(task.total_length)
@@ -488,11 +610,26 @@ fn to_task_view(task: DownloadStatus) -> TaskView {
         .map(|f| f.path.clone())
         .unwrap_or_else(|| task.dir.clone());
 
+    let primary_uri = task
+        .files
+        .first()
+        .and_then(|f| f.uris.first())
+        .map(|u| u.uri.clone())
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            task.info_hash
+                .as_deref()
+                .filter(|h| !h.is_empty())
+                .map(|h| format!("magnet:?xt=urn:btih:{h}"))
+        })
+        .unwrap_or_default();
+
     TaskView {
         gid: task.gid,
         name,
         state,
         progress,
+        percent,
         completed,
         total,
         speed,
@@ -501,6 +638,7 @@ fn to_task_view(task: DownloadStatus) -> TaskView {
         path,
         dir: task.dir,
         error_code: task.error_code.unwrap_or_default(),
+        primary_uri,
     }
 }
 
@@ -584,6 +722,84 @@ async fn handle_add_torrent(
             detail: err.to_string(),
         })),
     }
+}
+
+async fn handle_retry(backend: &mut Option<RunningBackend>, gid: &str, sink: &impl UiSink) {
+    let Some(b) = backend.as_mut() else {
+        return;
+    };
+
+    let Ok(info) = b
+        .rpc
+        .tell_status(gid, Some(&["dir", "files", "infoHash"]))
+        .await
+    else {
+        return;
+    };
+
+    let mut uris: Vec<String> = Vec::new();
+    if let Some(first_file) = info.files.first() {
+        for u in &first_file.uris {
+            if !u.uri.is_empty() && !uris.contains(&u.uri) {
+                uris.push(u.uri.clone());
+            }
+        }
+    }
+    if uris.is_empty()
+        && let Some(hash) = info.info_hash.as_deref().filter(|h| !h.is_empty())
+    {
+        uris.push(format!("magnet:?xt=urn:btih:{hash}"));
+    }
+
+    if uris.is_empty() {
+        sink.emit(UiEvent::Notice(Notice::AddFailed {
+            detail: "no source URI available to retry".to_string(),
+        }));
+        return;
+    }
+
+    let opts = (!info.dir.trim().is_empty()).then(|| {
+        let mut map = BTreeMap::new();
+        map.insert("dir".to_string(), info.dir);
+        map
+    });
+
+    let _ = b.rpc.remove_download_result(gid).await;
+    match b.rpc.add_uri(uris, opts).await {
+        Ok(_) => sink.emit(UiEvent::Notice(Notice::TaskRetried)),
+        Err(err) => sink.emit(UiEvent::Notice(Notice::AddFailed {
+            detail: err.to_string(),
+        })),
+    }
+}
+
+async fn handle_clear_completed(backend: &mut Option<RunningBackend>, sink: &impl UiSink) {
+    let Some(b) = backend.as_mut() else {
+        return;
+    };
+
+    let Ok(snapshot) = b.rpc.poll_snapshot().await else {
+        return;
+    };
+
+    let has_errors = snapshot
+        .stopped
+        .iter()
+        .any(|t| t.status == TaskStatus::Error);
+
+    if !has_errors {
+        let _ = b.rpc.purge_download_result().await;
+    } else {
+        for task in snapshot
+            .stopped
+            .iter()
+            .filter(|t| matches!(t.status, TaskStatus::Complete | TaskStatus::Removed))
+        {
+            let _ = b.rpc.remove_download_result(&task.gid).await;
+        }
+    }
+
+    sink.emit(UiEvent::Notice(Notice::CompletedCleared));
 }
 
 async fn handle_remove(

@@ -4,7 +4,9 @@ import { TaskRow } from "../components/task_row.slint";
 
 export component CompletedPage inherits Rectangle {
     in property <[TaskRowData]> tasks;
+    in property <bool> is-filtered: false;
     callback open-file(string);
+    callback copy-link(string);
     callback reveal-folder(string);
     callback request-delete(string, string);
 
@@ -22,7 +24,7 @@ export component CompletedPage inherits Rectangle {
             background: Theme.success-soft;
 
             Image {
-                source: @image-url("../icons/check-circle.svg");
+                source: is-filtered ? @image-url("../icons/search.svg") : @image-url("../icons/check-circle.svg");
                 width: 24px;
                 height: 24px;
                 colorize: Theme.success;
@@ -30,7 +32,7 @@ export component CompletedPage inherits Rectangle {
         }
 
         Text {
-            text: @tr("No completed downloads");
+            text: is-filtered ? @tr("No matching completed downloads") : @tr("No completed downloads");
             color: Theme.text;
             font-size: Theme.fs-lg;
             font-weight: 600;
@@ -38,7 +40,9 @@ export component CompletedPage inherits Rectangle {
         }
 
         Text {
-            text: @tr("Finished downloads will appear here.");
+            text: is-filtered
+                ? @tr("Try a different search keyword.")
+                : @tr("Finished downloads will appear here.");
             color: Theme.text-2;
             font-size: Theme.fs-md;
             horizontal-alignment: center;
@@ -57,6 +61,7 @@ export component CompletedPage inherits Rectangle {
                 task: item;
                 is-completed-page: true;
                 open-file(path) => { root.open-file(path); }
+                copy-link(uri) => { root.copy-link(uri); }
                 reveal-folder(path) => { root.reveal-folder(path); }
                 request-delete(gid, name) => { root.request-delete(gid, name); }
             }

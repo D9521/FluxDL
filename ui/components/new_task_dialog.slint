@@ -18,6 +18,17 @@ export component NewTaskDialog inherits Rectangle {
         uri-edit.focus();
     }
 
+    public function submit-if-valid() {
+        if uris-text != "" || torrent-path != "" {
+            root.submit(root.uris-text, root.torrent-path, root.save-dir);
+            root.uris-text = "";
+            root.torrent-path = "";
+            root.torrent-name = "";
+            root.save-dir = "";
+            root.open = false;
+        }
+    }
+
     background: Theme.scrim;
 
     // Absorb clicks behind modal card
@@ -162,14 +173,7 @@ export component NewTaskDialog inherits Rectangle {
                     text: @tr("Download");
                     variant: ButtonVariant.primary;
                     enabled: uris-text != "" || torrent-path != "";
-                    clicked => {
-                        root.submit(root.uris-text, root.torrent-path, root.save-dir);
-                        root.uris-text = "";
-                        root.torrent-path = "";
-                        root.torrent-name = "";
-                        root.save-dir = "";
-                        root.open = false;
-                    }
+                    clicked => { root.submit-if-valid(); }
                 }
             }
         }

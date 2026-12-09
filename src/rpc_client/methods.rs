@@ -103,6 +103,11 @@ impl Aria2Rpc {
             .await
     }
 
+    /// Calls `aria2.purgeDownloadResult`.
+    pub async fn purge_download_result(&mut self) -> Result<String, RpcError> {
+        self.call("aria2.purgeDownloadResult", vec![]).await
+    }
+
     /// Calls `aria2.tellStatus` for `gid` with optional field filter `keys`.
     pub async fn tell_status(
         &mut self,

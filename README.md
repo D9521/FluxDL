@@ -19,8 +19,8 @@
   - 設置頁面僅保留高頻核心選項（下載路徑、並發數、分片數、限速、代理、做種比例與 Aria2 RPC）。
   - 進階用戶可直接點「開啟 `aria2.conf` 進階配置」用系統編輯器精調所有 aria2 參數。
   - 內建**行級無損修補引擎**與防抖檔案監聽：前端改設定 100% 保留原有註釋、空行與進階參數；外部編輯 `aria2.conf` 保存後自動熱更新至運行中的 `aria2c` 與介面，遇到語法錯誤亦不崩潰並保留上次有效狀態。
-- **完整進程防護**：Windows 靜默啟動（無黑色終端視窗）、關閉視窗優雅執行 `aria2.shutdown` 保存 `aria2.session`，並搭配 `--stop-with-process` 與 Windows Job Object，杜絕殘留孤兒 `aria2c` 進程。
-- **多協議下載**：支援 HTTP / HTTPS 批次連結、Magnet 磁力連結與本地 `.torrent` 種子。
+- **完整進程防護與背景常駐**：Windows 靜默啟動（無黑色終端視窗）、支援**最小化到右下角系統托盤**、**單實例防重複啟動**、**開機靜默自啟**與**下載完成系統通知**；退出時優雅執行 `aria2.shutdown` 保存 `aria2.session`，並搭配 `--stop-with-process` 與 Windows Job Object，杜絕殘留孤兒 `aria2c` 進程。
+- **高頻順手體驗**：支援 HTTP / HTTPS 批次連結、Magnet 磁力連結與本地 `.torrent` 種子；「新建任務」自動帶入剪貼簿連結；快捷鍵（`Ctrl+N` / `Esc` / `Ctrl+Enter`）；「已完成」一鍵清除紀錄、雙擊直接開啟檔案；失敗任務一鍵重試並顯示可讀錯誤原因；即時檔名搜尋篩選與記憶視窗尺寸。
 
 ---
 
@@ -32,7 +32,12 @@
 2. 解壓縮至任意資料夾（內含 `fluxdl.exe` 與 `aria2c.exe`）。
 3. 直接雙擊 **`fluxdl.exe`** 即可使用，無需任何安裝步驟。
 
-> **綠色免安裝（Portable）模式**：預設配置檔存放於 `%APPDATA%\FluxDL\`。若希望所有配置（`aria2.conf`、`aria2.session`、`ui.ini`）跟著程式資料夾走，只需在 `fluxdl.exe` 同級目錄建立一個名為 `portable` 的空白檔案（無副檔名），重啟後就會自動改存於 `data\` 目錄。
+> **綠色免安裝（Portable）模式**：預設配置檔存放於 `%APPDATA%\FluxDL\`。若希望所有配置（`aria2.conf`、`aria2.session`、`ui.ini`）跟著程式資料夾走，只需在 `fluxdl.exe` 同級目錄建立以下**任一種標記**：
+> - `portable` **資料夾** 或 `portable` 空白檔案
+> - `portable.txt` 檔案
+> - 或直接放入既有的 `data\aria2.conf`
+>
+> 此外，也可隨時在 **「設置 → 進階配置 → 配置檔案路徑」** 點擊 **「變更…」**，直接指定電腦中任意位置的 `aria2.conf`。
 
 ### 方式二：單獨使用 `fluxdl.exe`
 

@@ -75,3 +75,69 @@ export component ConfirmDeleteDialog inherits Rectangle {
         }
     }
 }
+
+export component ConfirmClearCompletedDialog inherits Rectangle {
+    in-out property <bool> open: false;
+    in property <int> count: 0;
+    callback confirm();
+
+    background: Theme.scrim;
+
+    TouchArea {
+        clicked => { root.open = false; }
+    }
+
+    Rectangle {
+        width: 420px;
+        height: 176px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.surface;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: Theme.sp-5;
+            spacing: Theme.sp-3;
+
+            Text {
+                text: @tr("Clear Completed History");
+                color: Theme.text;
+                font-size: Theme.fs-lg;
+                font-weight: 600;
+            }
+
+            Text {
+                text: @tr("Remove all {0} completed records from the list? Local downloaded files will NOT be deleted.", count);
+                color: Theme.text-2;
+                font-size: Theme.fs-md;
+                wrap: word-wrap;
+            }
+
+            Rectangle { vertical-stretch: 1; }
+
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+                alignment: end;
+
+                FluxButton {
+                    text: @tr("Cancel");
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.open = false; }
+                }
+
+                FluxButton {
+                    text: @tr("Clear All");
+                    variant: ButtonVariant.primary;
+                    clicked => {
+                        root.confirm();
+                        root.open = false;
+                    }
+                }
+            }
+        }
+    }
+}

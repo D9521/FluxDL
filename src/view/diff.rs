@@ -41,6 +41,7 @@ mod tests {
             name: format!("file-{gid}.bin"),
             state: TaskState::Active,
             progress,
+            percent: format!("{:.1}%", progress * 100.0),
             completed: "1 MB".to_string(),
             total: "10 MB".to_string(),
             speed: "1 MB/s".to_string(),
@@ -49,6 +50,7 @@ mod tests {
             path: "D:\\dl\\file.bin".to_string(),
             dir: "D:\\dl".to_string(),
             error_code: String::new(),
+            primary_uri: "https://example.com/file.bin".to_string(),
         }
     }
 
