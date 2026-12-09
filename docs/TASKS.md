@@ -5,7 +5,7 @@
 | Phase 1 環境探測與架構確認 | ✅ 完成（[ARCHITECTURE.md](ARCHITECTURE.md)） |
 | Phase 2 核心後端與無損配置引擎 | ✅ 完成（規格：[specs/PHASE2_SPEC.md](specs/PHASE2_SPEC.md)） |
 | Phase 3 Slint 前端與狀態綁定 | ✅ 完成（規格：[specs/PHASE3_SPEC.md](specs/PHASE3_SPEC.md)） |
-| Phase 4 整合驗證與體積交付 | 🚧 進行中 |
+| Phase 4 整合驗證與體積交付 | ✅ 完成（驗收：[ACCEPTANCE.md](ACCEPTANCE.md)） |
 
 ## 環境
 - [x] rustup + stable-x86_64-pc-windows-msvc（rustc 1.100.1）
@@ -33,6 +33,6 @@
 - [x] 3.6 `cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 全綠
 
 ## Phase 4
-- [ ] 4.1 `cargo build --release` 實測產物大小（對比 `opt-level = "z"` 與 `"s"`）
-- [ ] 4.2 端到端冒煙驗證與無殘留 `aria2c` 進程確認
-- [ ] 4.3 撰寫驗收清單 `docs/ACCEPTANCE.md` 並完成交付
+- [x] 4.1 `cargo build --release` 實測產物大小（`opt-level = "z"` 8.86 MB vs `"s"` 9.67 MB，定案 `"z"`）
+- [x] 4.2 實機啟動/關閉冒煙驗證與無殘留 `aria2c` 進程確認
+- [x] 4.3 撰寫驗收清單 `docs/ACCEPTANCE.md` 並完成交付
