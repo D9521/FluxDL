@@ -10,6 +10,8 @@ pub enum ValueKind {
     Speed,
     Ratio,
     Proxy,
+    Secret,
+    Bool,
 }
 
 /// Metadata describing a setting surfaced in the FluxDL settings UI.
@@ -30,6 +32,7 @@ pub enum ValueError {
     InvalidSpeed,
     InvalidRatio,
     InvalidProxy,
+    InvalidBool,
 }
 
 impl fmt::Display for ValueError {
@@ -44,13 +47,14 @@ impl fmt::Display for ValueError {
             ValueError::InvalidSpeed => f.write_str("invalid speed format"),
             ValueError::InvalidRatio => f.write_str("invalid ratio value"),
             ValueError::InvalidProxy => f.write_str("invalid HTTP/HTTPS proxy address"),
+            ValueError::InvalidBool => f.write_str("expected 'true' or 'false'"),
         }
     }
 }
 
 impl std::error::Error for ValueError {}
 
-/// Whitelist of the 8 settings managed directly in the FluxDL settings page.
+/// Whitelist of the 12 settings managed directly in the FluxDL settings page.
 pub const UI_SETTINGS: &[SettingSpec] = &[
     SettingSpec {
         key: "dir",
@@ -91,6 +95,26 @@ pub const UI_SETTINGS: &[SettingSpec] = &[
         key: "seed-ratio",
         kind: ValueKind::Ratio,
         aria2_default: Some("1.0"),
+    },
+    SettingSpec {
+        key: "rpc-listen-port",
+        kind: ValueKind::Int { min: 1, max: 65535 },
+        aria2_default: Some("6800"),
+    },
+    SettingSpec {
+        key: "rpc-secret",
+        kind: ValueKind::Secret,
+        aria2_default: Some(""),
+    },
+    SettingSpec {
+        key: "rpc-allow-origin-all",
+        kind: ValueKind::Bool,
+        aria2_default: Some("false"),
+    },
+    SettingSpec {
+        key: "rpc-listen-all",
+        kind: ValueKind::Bool,
+        aria2_default: Some("false"),
     },
 ];
 
@@ -133,6 +157,14 @@ pub fn validate(kind: &ValueKind, v: &str) -> Result<(), ValueError> {
                 Ok(())
             } else {
                 Err(ValueError::InvalidProxy)
+            }
+        }
+        ValueKind::Secret => Ok(()),
+        ValueKind::Bool => {
+            if matches!(v, "true" | "false") {
+                Ok(())
+            } else {
+                Err(ValueError::InvalidBool)
             }
         }
     }
@@ -383,8 +415,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ui_settings_whitelist_has_eight_expected_entries() {
-        assert_eq!(UI_SETTINGS.len(), 8);
+    fn ui_settings_whitelist_has_expected_entries_and_hot_reload_flags() {
+        assert_eq!(UI_SETTINGS.len(), 12);
         let keys: Vec<&str> = UI_SETTINGS.iter().map(|s| s.key).collect();
         assert_eq!(
             keys,
@@ -397,15 +429,40 @@ mod tests {
                 "max-overall-upload-limit",
                 "all-proxy",
                 "seed-ratio",
+                "rpc-listen-port",
+                "rpc-secret",
+                "rpc-allow-origin-all",
+                "rpc-listen-all",
             ]
         );
         for spec in UI_SETTINGS {
-            assert!(
-                is_hot_reloadable(spec.key),
-                "{} should be hot-reloadable",
-                spec.key
-            );
+            if spec.key.starts_with("rpc-") {
+                assert!(
+                    !is_hot_reloadable(spec.key),
+                    "{} should require backend restart",
+                    spec.key
+                );
+            } else {
+                assert!(
+                    is_hot_reloadable(spec.key),
+                    "{} should be hot-reloadable",
+                    spec.key
+                );
+            }
         }
+
+        assert_eq!(validate(&ValueKind::Bool, "true"), Ok(()));
+        assert_eq!(validate(&ValueKind::Bool, "false"), Ok(()));
+        assert_eq!(
+            validate(&ValueKind::Bool, "yes"),
+            Err(ValueError::InvalidBool)
+        );
+        assert_eq!(validate(&ValueKind::Secret, ""), Ok(()));
+        assert_eq!(validate(&ValueKind::Secret, "my-token-123"), Ok(()));
+        assert_eq!(
+            validate(&ValueKind::Secret, "bad\nsecret"),
+            Err(ValueError::InvalidControlChar)
+        );
     }
 
     #[test]

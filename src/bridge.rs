@@ -14,6 +14,7 @@ use fluxdl::app::event::{
 use fluxdl::app::prefs::{Lang, ThemeMode, UiPrefs};
 use fluxdl::config_sync::schema::{find_ui_setting, validate};
 use fluxdl::platform;
+use fluxdl::process_manager::generate_secret;
 use fluxdl::view::diff::{DiffPlan, plan};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedSender;
@@ -107,31 +108,39 @@ impl UiSink for SlintUiSink {
                         BackendState::Starting => {
                             win.set_backend_status(BackendStatus::Starting);
                             win.set_backend_detail(SharedString::new());
+                            win.set_active_rpc_endpoint(SharedString::new());
                         }
-                        BackendState::Connected { version } => {
+                        BackendState::Connected { version, rpc_port } => {
                             win.set_backend_status(BackendStatus::Connected);
                             win.set_aria2_version(SharedString::from(version));
                             win.set_backend_detail(SharedString::new());
+                            win.set_active_rpc_endpoint(SharedString::from(format!(
+                                "http://127.0.0.1:{rpc_port}/jsonrpc"
+                            )));
                             win.set_banner_dismissed(false);
                         }
                         BackendState::NotFound => {
                             win.set_backend_status(BackendStatus::NotFound);
                             win.set_backend_detail(SharedString::new());
+                            win.set_active_rpc_endpoint(SharedString::new());
                             win.set_banner_dismissed(false);
                         }
                         BackendState::StartFailed { detail } => {
                             win.set_backend_status(BackendStatus::StartFailed);
                             win.set_backend_detail(SharedString::from(first_line_summary(&detail)));
+                            win.set_active_rpc_endpoint(SharedString::new());
                             win.set_banner_dismissed(false);
                         }
                         BackendState::Disconnected => {
                             win.set_backend_status(BackendStatus::Disconnected);
                             win.set_backend_detail(SharedString::new());
+                            win.set_active_rpc_endpoint(SharedString::new());
                             win.set_banner_dismissed(false);
                         }
                         BackendState::Restarting => {
                             win.set_backend_status(BackendStatus::Restarting);
                             win.set_backend_detail(SharedString::new());
+                            win.set_active_rpc_endpoint(SharedString::new());
                         }
                     }
                 });
@@ -421,12 +430,24 @@ pub fn wire_window(
         window.on_apply_setting(move |key, val| {
             let k = key.to_string();
             let trimmed = val.as_str().trim();
-            let value = if k == "all-proxy" && trimmed.is_empty() {
+            let value = if (k == "all-proxy" || k == "rpc-secret") && trimmed.is_empty() {
                 None
             } else {
                 Some(trimmed.to_string())
             };
             let _ = tx.send(Command::ApplySetting { key: k, value });
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_generate_rpc_secret(move || {
+            if let Ok(full_hex) = generate_secret() {
+                let token: String = full_hex.chars().take(24).collect();
+                let _ = tx.send(Command::ApplySetting {
+                    key: "rpc-secret".to_string(),
+                    value: Some(token),
+                });
+            }
         });
     }
 
@@ -569,6 +590,18 @@ fn apply_settings_to_window(win: &MainWindow, values: &BTreeMap<&'static str, St
     }
     if let Some(v) = values.get("seed-ratio") {
         win.set_setting_seed_ratio(SharedString::from(v.as_str()));
+    }
+    if let Some(v) = values.get("rpc-listen-port") {
+        win.set_setting_rpc_port(SharedString::from(v.as_str()));
+    }
+    if let Some(v) = values.get("rpc-secret") {
+        win.set_setting_rpc_secret(SharedString::from(v.as_str()));
+    }
+    if let Some(v) = values.get("rpc-allow-origin-all") {
+        win.set_setting_rpc_allow_origin(v == "true");
+    }
+    if let Some(v) = values.get("rpc-listen-all") {
+        win.set_setting_rpc_listen_all(v == "true");
     }
     win.invoke_reset_settings_validation();
 }

@@ -92,6 +92,8 @@ pub fn render_default_conf(download_dir: &Path, session: &Path) -> String {
         "enable-rpc=true",
         "rpc-listen-port=6800",
         "#rpc-secret=",
+        "#rpc-allow-origin-all=false",
+        "#rpc-listen-all=false",
         "",
         "# ==== 【Session】 ====",
         &input_file_line,

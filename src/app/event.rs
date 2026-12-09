@@ -71,7 +71,7 @@ pub struct TaskView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendState {
     Starting,
-    Connected { version: String },
+    Connected { version: String, rpc_port: u16 },
     NotFound,
     StartFailed { detail: String },
     Disconnected,

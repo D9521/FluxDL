@@ -320,7 +320,9 @@ fn diff_changes(
 
     for key in old.keys() {
         if !new.contains_key(key) {
-            if let Some(default_val) = find_ui_setting(key).and_then(|spec| spec.aria2_default) {
+            if is_hot_reloadable(key)
+                && let Some(default_val) = find_ui_setting(key).and_then(|spec| spec.aria2_default)
+            {
                 hot.push((key.clone(), default_val.to_string()));
             } else {
                 restart_required.push(key.clone());
@@ -525,5 +527,44 @@ mod tests {
         assert_eq!(res.ui.values["max-concurrent-downloads"], "3");
         assert_eq!(res.ui.values["split"], "8");
         assert_eq!(sync.on_file_changed().unwrap(), ExternalChange::Ignored);
+    }
+
+    #[test]
+    fn rpc_ui_changes_and_unset_always_require_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("aria2.conf");
+        fs::write(
+            &conf,
+            "dir=D:\\dl\nrpc-listen-port=6800\n#rpc-secret=\n#rpc-allow-origin-all=false\n",
+        )
+        .unwrap();
+
+        let mut sync = ConfigSync::load(&conf).unwrap();
+        let res = sync
+            .apply_ui_changes(&[
+                ("rpc-listen-port", Some("6801")),
+                ("rpc-secret", Some("topsecret")),
+                ("rpc-allow-origin-all", Some("true")),
+            ])
+            .unwrap();
+        assert!(res.hot.is_empty());
+        assert_eq!(
+            res.restart_required,
+            vec![
+                "rpc-allow-origin-all".to_string(),
+                "rpc-listen-port".to_string(),
+                "rpc-secret".to_string(),
+            ]
+        );
+        assert_eq!(res.ui.values["rpc-listen-port"], "6801");
+        assert_eq!(res.ui.values["rpc-secret"], "topsecret");
+        assert_eq!(res.ui.values["rpc-allow-origin-all"], "true");
+
+        let unset_res = sync.apply_ui_changes(&[("rpc-secret", None)]).unwrap();
+        assert!(unset_res.hot.is_empty());
+        assert_eq!(unset_res.restart_required, vec!["rpc-secret".to_string()]);
+        assert_eq!(unset_res.ui.values["rpc-secret"], "");
+        let on_disk = fs::read_to_string(&conf).unwrap();
+        assert!(on_disk.contains("#rpc-secret=topsecret"));
     }
 }

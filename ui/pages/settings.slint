@@ -7,6 +7,7 @@ import {
     FluxNumberStepper,
     FluxSegmented2,
     FluxSegmented3,
+    FluxSwitch,
 } from "../components/controls.slint";
 
 component SectionHeader inherits Text {
@@ -83,6 +84,13 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> setting-proxy: "";
     in-out property <string> setting-seed-ratio: "1.0";
 
+    // Aria2 RPC settings (4 aria2 keys; require backend restart)
+    in-out property <string> setting-rpc-port: "6800";
+    in-out property <string> setting-rpc-secret: "";
+    in-out property <bool> setting-rpc-allow-origin: false;
+    in-out property <bool> setting-rpc-listen-all: false;
+    in property <string> active-rpc-endpoint: "";
+
     // UI preferences
     in-out property <int> theme-index: 0; // 0=system, 1=light, 2=dark
     in-out property <int> lang-index: 0;  // 0=zh_TW, 1=en
@@ -99,6 +107,7 @@ export component SettingsPage inherits Rectangle {
     pure callback validate-setting(string, string) -> bool;
     callback pick-download-dir();
     callback apply-setting(string, string);
+    callback generate-rpc-secret();
     callback set-theme-mode(int);
     callback set-language(int);
     callback open-conf();
@@ -109,12 +118,14 @@ export component SettingsPage inherits Rectangle {
     property <bool> up-limit-invalid: false;
     property <bool> proxy-invalid: false;
     property <bool> seed-ratio-invalid: false;
+    property <bool> rpc-port-invalid: false;
 
     public function clear-validation-errors() {
         down-limit-invalid = false;
         up-limit-invalid = false;
         proxy-invalid = false;
         seed-ratio-invalid = false;
+        rpc-port-invalid = false;
     }
 
     timer-concurrent := Timer {
@@ -400,6 +411,159 @@ export component SettingsPage inherits Rectangle {
                                     root.apply-setting("seed-ratio", v);
                                 } else {
                                     root.seed-ratio-invalid = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Aria2 RPC section
+            VerticalLayout {
+                spacing: Theme.sp-2;
+                SectionHeader { text: @tr("ARIA2 RPC"); }
+
+                SettingsCard {
+                    if active-rpc-endpoint != "": SettingRow {
+                        label: @tr("Active RPC endpoint");
+                        hint: @tr("Use this URL in browser extensions or external web UIs");
+
+                        FluxTextField {
+                            width: 256px;
+                            text: active-rpc-endpoint;
+                            read-only: true;
+                        }
+                    }
+
+                    if active-rpc-endpoint != "": CardDivider {}
+
+                    SettingRow {
+                        label: @tr("RPC listen port");
+                        hint: rpc-port-invalid
+                            ? @tr("Enter a valid port number (1–65535).")
+                            : @tr("Port 1–65535 (default 6800). Takes effect after restart.");
+
+                        FluxTextField {
+                            width: 120px;
+                            text <=> root.setting-rpc-port;
+                            placeholder: "6800";
+                            invalid: rpc-port-invalid;
+                            edited(v) => {
+                                root.rpc-port-invalid = !root.validate-setting("rpc-listen-port", v);
+                            }
+                            accepted(v) => {
+                                if root.validate-setting("rpc-listen-port", v) {
+                                    root.rpc-port-invalid = false;
+                                    root.apply-setting("rpc-listen-port", v);
+                                } else {
+                                    root.rpc-port-invalid = true;
+                                }
+                            }
+                            focus-lost(v) => {
+                                if root.validate-setting("rpc-listen-port", v) {
+                                    root.rpc-port-invalid = false;
+                                    root.apply-setting("rpc-listen-port", v);
+                                } else {
+                                    root.rpc-port-invalid = true;
+                                }
+                            }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    SettingRow {
+                        label: @tr("RPC secret token");
+                        hint: @tr("Leave empty to auto-generate a random secret on each launch");
+
+                        HorizontalLayout {
+                            spacing: Theme.sp-2;
+
+                            FluxTextField {
+                                width: 204px;
+                                text <=> root.setting-rpc-secret;
+                                placeholder: @tr("Auto-generated");
+                                accepted(v) => {
+                                    root.apply-setting("rpc-secret", v);
+                                }
+                                focus-lost(v) => {
+                                    root.apply-setting("rpc-secret", v);
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                FluxButton {
+                                    text: @tr("Generate");
+                                    variant: ButtonVariant.secondary;
+                                    compact: true;
+                                    clicked => { root.generate-rpc-secret(); }
+                                }
+                            }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    SettingRow {
+                        label: @tr("Allow all origins (CORS)");
+                        hint: @tr("Allow browser extensions and external web UIs to connect");
+
+                        FluxSwitch {
+                            checked <=> root.setting-rpc-allow-origin;
+                            toggled(on) => {
+                                root.apply-setting("rpc-allow-origin-all", on ? "true" : "false");
+                            }
+                        }
+                    }
+
+                    CardDivider {}
+
+                    SettingRow {
+                        label: @tr("Listen on all network interfaces");
+                        hint: @tr("Allow RPC connections from other devices on your network; set a secret first");
+
+                        FluxSwitch {
+                            checked <=> root.setting-rpc-listen-all;
+                            toggled(on) => {
+                                root.apply-setting("rpc-listen-all", on ? "true" : "false");
+                            }
+                        }
+                    }
+
+                    if sync-status == SyncStatus.restart-required: CardDivider {}
+
+                    if sync-status == SyncStatus.restart-required: Rectangle {
+                        background: Theme.warning-soft;
+                        border-bottom-left-radius: Theme.radius-md;
+                        border-bottom-right-radius: Theme.radius-md;
+
+                        HorizontalLayout {
+                            padding-left: Theme.sp-4;
+                            padding-right: Theme.sp-4;
+                            padding-top: 10px;
+                            padding-bottom: 10px;
+                            spacing: Theme.sp-3;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: @tr("RPC or startup settings changed. Restart backend to apply.");
+                                color: Theme.warning;
+                                font-size: Theme.fs-xs;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                FluxButton {
+                                    text: @tr("Restart Backend");
+                                    icon: @image-url("../icons/refresh.svg");
+                                    has-icon: true;
+                                    variant: ButtonVariant.primary;
+                                    compact: true;
+                                    clicked => { root.restart-backend(); }
                                 }
                             }
                         }

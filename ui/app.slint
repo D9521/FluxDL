@@ -73,6 +73,11 @@ export component MainWindow inherits Window {
     in-out property <string> setting-up-limit: "0";
     in-out property <string> setting-proxy: "";
     in-out property <string> setting-seed-ratio: "1.0";
+    in-out property <string> setting-rpc-port: "6800";
+    in-out property <string> setting-rpc-secret: "";
+    in-out property <bool> setting-rpc-allow-origin: false;
+    in-out property <bool> setting-rpc-listen-all: false;
+    in property <string> active-rpc-endpoint: "";
 
     // Preferences
     in-out property <int> theme-index: 0;
@@ -134,6 +139,7 @@ export component MainWindow inherits Window {
     callback open-file(string);
     callback reveal-folder(string);
     callback apply-setting(string, string);
+    callback generate-rpc-secret();
     callback set-theme-mode(int);
     callback set-language(int);
     callback open-conf();
@@ -250,6 +256,11 @@ export component MainWindow inherits Window {
                     setting-up-limit <=> root.setting-up-limit;
                     setting-proxy <=> root.setting-proxy;
                     setting-seed-ratio <=> root.setting-seed-ratio;
+                    setting-rpc-port <=> root.setting-rpc-port;
+                    setting-rpc-secret <=> root.setting-rpc-secret;
+                    setting-rpc-allow-origin <=> root.setting-rpc-allow-origin;
+                    setting-rpc-listen-all <=> root.setting-rpc-listen-all;
+                    active-rpc-endpoint: root.active-rpc-endpoint;
                     theme-index <=> root.theme-index;
                     lang-index <=> root.lang-index;
                     conf-path: root.conf-path;
@@ -261,6 +272,7 @@ export component MainWindow inherits Window {
                     validate-setting(k, v) => { root.validate-setting(k, v) }
                     pick-download-dir => { root.pick-download-dir(); }
                     apply-setting(k, v) => { root.apply-setting(k, v); }
+                    generate-rpc-secret => { root.generate-rpc-secret(); }
                     set-theme-mode(idx) => {
                         root.apply-color-scheme(idx);
                         root.set-theme-mode(idx);

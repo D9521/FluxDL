@@ -290,3 +290,48 @@ msgstr "跟隨系統"
 
 msgid "Theme"
 msgstr "外觀主題"
+
+msgid "ARIA2 RPC"
+msgstr "ARIA2 RPC"
+
+msgid "Active RPC endpoint"
+msgstr "目前 RPC 端點"
+
+msgid "Use this URL in browser extensions or external web UIs"
+msgstr "可供瀏覽器擴充套件或外部 Web 介面連線使用"
+
+msgid "RPC listen port"
+msgstr "RPC 監聽埠"
+
+msgid "Enter a valid port number (1–65535)."
+msgstr "請輸入有效的埠號（1–65535）。"
+
+msgid "Port 1–65535 (default 6800). Takes effect after restart."
+msgstr "埠號範圍 1–65535（預設 6800），修改後需重啟後端生效"
+
+msgid "RPC secret token"
+msgstr "RPC 密鑰"
+
+msgid "Leave empty to auto-generate a random secret on each launch"
+msgstr "留空則每次啟動自動生成隨機密鑰"
+
+msgid "Auto-generated"
+msgstr "啟動時自動生成"
+
+msgid "Generate"
+msgstr "隨機生成"
+
+msgid "Allow all origins (CORS)"
+msgstr "允許跨域存取（CORS）"
+
+msgid "Allow browser extensions and external web UIs to connect"
+msgstr "允許瀏覽器擴充套件與外部 Web 介面（如 AriaNg）連線"
+
+msgid "Listen on all network interfaces"
+msgstr "允許區域網路連線"
+
+msgid "Allow RPC connections from other devices on your network; set a secret first"
+msgstr "監聽所有網路介面供其他裝置連線，建議先設定 RPC 密鑰"
+
+msgid "RPC or startup settings changed. Restart backend to apply."
+msgstr "RPC 或啟動參數已儲存至 aria2.conf，請重啟後端以套用變更。"

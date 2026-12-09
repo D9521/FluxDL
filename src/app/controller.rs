@@ -350,7 +350,10 @@ async fn start_backend(
     let mut rpc = Aria2Rpc::new(port, Some(secret));
     match process.wait_ready(&mut rpc, STARTUP_TIMEOUT).await {
         Ok(version) => {
-            sink.emit(UiEvent::Backend(BackendState::Connected { version }));
+            sink.emit(UiEvent::Backend(BackendState::Connected {
+                version,
+                rpc_port: port,
+            }));
             Some(RunningBackend {
                 process,
                 rpc,
