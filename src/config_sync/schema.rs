@@ -1,0 +1,556 @@
+//! UI setting whitelist, value validation, and aria2 hot-reload classification.
+
+use std::fmt;
+
+/// Value domain for UI-exposed settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKind {
+    Path,
+    Int { min: u32, max: u32 },
+    Speed,
+    Ratio,
+    Proxy,
+}
+
+/// Metadata describing a setting surfaced in the FluxDL settings UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingSpec {
+    pub key: &'static str,
+    pub kind: ValueKind,
+    pub aria2_default: Option<&'static str>,
+}
+
+/// Validation failure returned by [`validate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueError {
+    EmptyPath,
+    InvalidControlChar,
+    InvalidInt,
+    OutOfRange { min: u32, max: u32 },
+    InvalidSpeed,
+    InvalidRatio,
+    InvalidProxy,
+}
+
+impl fmt::Display for ValueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ValueError::EmptyPath => f.write_str("path must not be empty"),
+            ValueError::InvalidControlChar => f.write_str("value contains control characters"),
+            ValueError::InvalidInt => f.write_str("expected a non-negative integer"),
+            ValueError::OutOfRange { min, max } => {
+                write!(f, "integer value must be within {min}..={max}")
+            }
+            ValueError::InvalidSpeed => f.write_str("invalid speed format"),
+            ValueError::InvalidRatio => f.write_str("invalid ratio value"),
+            ValueError::InvalidProxy => f.write_str("invalid HTTP/HTTPS proxy address"),
+        }
+    }
+}
+
+impl std::error::Error for ValueError {}
+
+/// Whitelist of the 8 settings managed directly in the FluxDL settings page.
+pub const UI_SETTINGS: &[SettingSpec] = &[
+    SettingSpec {
+        key: "dir",
+        kind: ValueKind::Path,
+        aria2_default: None,
+    },
+    SettingSpec {
+        key: "max-concurrent-downloads",
+        kind: ValueKind::Int { min: 1, max: 64 },
+        aria2_default: Some("5"),
+    },
+    SettingSpec {
+        key: "max-connection-per-server",
+        kind: ValueKind::Int { min: 1, max: 16 },
+        aria2_default: Some("1"),
+    },
+    SettingSpec {
+        key: "split",
+        kind: ValueKind::Int { min: 1, max: 64 },
+        aria2_default: Some("5"),
+    },
+    SettingSpec {
+        key: "max-overall-download-limit",
+        kind: ValueKind::Speed,
+        aria2_default: Some("0"),
+    },
+    SettingSpec {
+        key: "max-overall-upload-limit",
+        kind: ValueKind::Speed,
+        aria2_default: Some("0"),
+    },
+    SettingSpec {
+        key: "all-proxy",
+        kind: ValueKind::Proxy,
+        aria2_default: Some(""),
+    },
+    SettingSpec {
+        key: "seed-ratio",
+        kind: ValueKind::Ratio,
+        aria2_default: Some("1.0"),
+    },
+];
+
+/// Looks up a UI setting specification by aria2 key.
+pub fn find_ui_setting(key: &str) -> Option<&'static SettingSpec> {
+    UI_SETTINGS.iter().find(|spec| spec.key == key)
+}
+
+/// Validates a setting value against its [`ValueKind`].
+pub fn validate(kind: &ValueKind, v: &str) -> Result<(), ValueError> {
+    if v.chars().any(char::is_control) {
+        return Err(ValueError::InvalidControlChar);
+    }
+
+    match kind {
+        ValueKind::Path => {
+            if v.trim().is_empty() {
+                Err(ValueError::EmptyPath)
+            } else {
+                Ok(())
+            }
+        }
+        ValueKind::Int { min, max } => validate_int(v, *min, *max),
+        ValueKind::Speed => {
+            if is_valid_speed(v) {
+                Ok(())
+            } else {
+                Err(ValueError::InvalidSpeed)
+            }
+        }
+        ValueKind::Ratio => {
+            if is_valid_ratio(v) {
+                Ok(())
+            } else {
+                Err(ValueError::InvalidRatio)
+            }
+        }
+        ValueKind::Proxy => {
+            if is_valid_proxy(v) {
+                Ok(())
+            } else {
+                Err(ValueError::InvalidProxy)
+            }
+        }
+    }
+}
+
+fn validate_int(v: &str, min: u32, max: u32) -> Result<(), ValueError> {
+    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ValueError::InvalidInt);
+    }
+    let Ok(n) = v.parse::<u32>() else {
+        return Err(ValueError::OutOfRange { min, max });
+    };
+    if n < min || n > max {
+        return Err(ValueError::OutOfRange { min, max });
+    }
+    Ok(())
+}
+
+fn is_valid_speed(v: &str) -> bool {
+    let core = match v.as_bytes().last() {
+        Some(b'K' | b'k' | b'M' | b'm') => &v[..v.len() - 1],
+        _ => v,
+    };
+    is_unsigned_decimal(core)
+}
+
+fn is_valid_ratio(v: &str) -> bool {
+    if !is_unsigned_decimal(v) {
+        return false;
+    }
+    v.parse::<f64>()
+        .is_ok_and(|num| num.is_finite() && num >= 0.0)
+}
+
+fn is_unsigned_decimal(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    match s.split_once('.') {
+        Some((int_part, frac_part)) => {
+            !int_part.is_empty()
+                && !frac_part.is_empty()
+                && int_part.bytes().all(|b| b.is_ascii_digit())
+                && frac_part.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => s.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
+fn is_valid_proxy(v: &str) -> bool {
+    if v.is_empty() {
+        return true;
+    }
+    if v.chars().any(char::is_whitespace) {
+        return false;
+    }
+
+    let rest = match v.split_once("://") {
+        Some((scheme, after)) => {
+            if scheme != "http" && scheme != "https" {
+                return false;
+            }
+            after
+        }
+        None => v,
+    };
+
+    let host_port = match rest.rsplit_once('@') {
+        Some((userinfo, after_at)) => {
+            let Some((user, _pass)) = userinfo.split_once(':') else {
+                return false;
+            };
+            if user.is_empty() {
+                return false;
+            }
+            after_at
+        }
+        None => rest,
+    };
+
+    if host_port.is_empty()
+        || host_port.contains('/')
+        || host_port.contains('?')
+        || host_port.contains('#')
+    {
+        return false;
+    }
+
+    let (host, port_str) = if let Some(after_open) = host_port.strip_prefix('[') {
+        let Some((ipv6_host, after_close)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6_host.is_empty() {
+            return false;
+        }
+        let Some(port) = after_close.strip_prefix(':') else {
+            return false;
+        };
+        (ipv6_host, port)
+    } else {
+        let Some((host, port)) = host_port.rsplit_once(':') else {
+            return false;
+        };
+        if host.is_empty() || host.contains(':') {
+            return false;
+        }
+        (host, port)
+    };
+
+    if host.contains('@') || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+
+    port_str.parse::<u16>().is_ok_and(|port| port >= 1)
+}
+
+// Sorted list of options accepted by aria2 1.37 `aria2.changeGlobalOption`:
+// the 13 global-only hot options plus all Input File options except
+// `checksum`, `index-out`, `out`, `pause`, and `select-file`.
+const HOT_RELOADABLE_KEYS: &[&str] = &[
+    "all-proxy",
+    "all-proxy-passwd",
+    "all-proxy-user",
+    "allow-overwrite",
+    "allow-piece-length-change",
+    "always-resume",
+    "async-dns",
+    "auto-file-renaming",
+    "bt-enable-hook-after-hash-check",
+    "bt-enable-lpd",
+    "bt-exclude-tracker",
+    "bt-external-ip",
+    "bt-force-encryption",
+    "bt-hash-check-seed",
+    "bt-load-saved-metadata",
+    "bt-max-open-files",
+    "bt-max-peers",
+    "bt-metadata-only",
+    "bt-min-crypto-level",
+    "bt-prioritize-piece",
+    "bt-remove-unselected-file",
+    "bt-request-peer-speed-limit",
+    "bt-require-crypto",
+    "bt-save-metadata",
+    "bt-seed-unverified",
+    "bt-stop-timeout",
+    "bt-tracker",
+    "bt-tracker-connect-timeout",
+    "bt-tracker-interval",
+    "bt-tracker-timeout",
+    "check-integrity",
+    "conditional-get",
+    "connect-timeout",
+    "content-disposition-default-utf8",
+    "continue",
+    "dir",
+    "download-result",
+    "dry-run",
+    "enable-http-keep-alive",
+    "enable-http-pipelining",
+    "enable-mmap",
+    "enable-peer-exchange",
+    "file-allocation",
+    "follow-metalink",
+    "follow-torrent",
+    "force-save",
+    "ftp-passwd",
+    "ftp-pasv",
+    "ftp-proxy",
+    "ftp-proxy-passwd",
+    "ftp-proxy-user",
+    "ftp-reuse-connection",
+    "ftp-type",
+    "ftp-user",
+    "gid",
+    "hash-check-only",
+    "header",
+    "http-accept-gzip",
+    "http-auth-challenge",
+    "http-no-cache",
+    "http-passwd",
+    "http-proxy",
+    "http-proxy-passwd",
+    "http-proxy-user",
+    "http-user",
+    "https-proxy",
+    "https-proxy-passwd",
+    "https-proxy-user",
+    "keep-unfinished-download-result",
+    "log",
+    "log-level",
+    "lowest-speed-limit",
+    "max-concurrent-downloads",
+    "max-connection-per-server",
+    "max-download-limit",
+    "max-download-result",
+    "max-file-not-found",
+    "max-mmap-limit",
+    "max-overall-download-limit",
+    "max-overall-upload-limit",
+    "max-resume-failure-tries",
+    "max-tries",
+    "max-upload-limit",
+    "metalink-base-uri",
+    "metalink-enable-unique-protocol",
+    "metalink-language",
+    "metalink-location",
+    "metalink-os",
+    "metalink-preferred-protocol",
+    "metalink-version",
+    "min-split-size",
+    "no-file-allocation-limit",
+    "no-netrc",
+    "no-proxy",
+    "optimize-concurrent-downloads",
+    "parameterized-uri",
+    "pause-metadata",
+    "piece-length",
+    "proxy-method",
+    "realtime-chunk-checksum",
+    "referer",
+    "remote-time",
+    "remove-control-file",
+    "retry-wait",
+    "reuse-uri",
+    "rpc-save-upload-metadata",
+    "save-cookies",
+    "save-session",
+    "seed-ratio",
+    "seed-time",
+    "server-stat-of",
+    "split",
+    "ssh-host-key-md",
+    "stream-piece-selector",
+    "timeout",
+    "uri-selector",
+    "use-head",
+    "user-agent",
+];
+
+/// Returns `true` if `key` can be updated at runtime via `aria2.changeGlobalOption`.
+pub fn is_hot_reloadable(key: &str) -> bool {
+    HOT_RELOADABLE_KEYS.binary_search(&key).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_settings_whitelist_has_eight_expected_entries() {
+        assert_eq!(UI_SETTINGS.len(), 8);
+        let keys: Vec<&str> = UI_SETTINGS.iter().map(|s| s.key).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "dir",
+                "max-concurrent-downloads",
+                "max-connection-per-server",
+                "split",
+                "max-overall-download-limit",
+                "max-overall-upload-limit",
+                "all-proxy",
+                "seed-ratio",
+            ]
+        );
+        for spec in UI_SETTINGS {
+            assert!(
+                is_hot_reloadable(spec.key),
+                "{} should be hot-reloadable",
+                spec.key
+            );
+        }
+    }
+
+    #[test]
+    fn validate_path_int_speed_ratio_proxy() {
+        assert_eq!(validate(&ValueKind::Path, "D:\\下載"), Ok(()));
+        assert_eq!(
+            validate(&ValueKind::Path, "   "),
+            Err(ValueError::EmptyPath)
+        );
+        assert_eq!(
+            validate(&ValueKind::Path, "C:\\a\nb"),
+            Err(ValueError::InvalidControlChar)
+        );
+
+        let k_int = ValueKind::Int { min: 1, max: 16 };
+        assert_eq!(validate(&k_int, "1"), Ok(()));
+        assert_eq!(validate(&k_int, "16"), Ok(()));
+        assert_eq!(
+            validate(&k_int, "0"),
+            Err(ValueError::OutOfRange { min: 1, max: 16 })
+        );
+        assert_eq!(
+            validate(&k_int, "17"),
+            Err(ValueError::OutOfRange { min: 1, max: 16 })
+        );
+        assert_eq!(validate(&k_int, "abc"), Err(ValueError::InvalidInt));
+        assert_eq!(validate(&k_int, "+5"), Err(ValueError::InvalidInt));
+
+        assert_eq!(validate(&ValueKind::Speed, "0"), Ok(()));
+        assert_eq!(validate(&ValueKind::Speed, "512K"), Ok(()));
+        assert_eq!(validate(&ValueKind::Speed, "1.5m"), Ok(()));
+        assert_eq!(
+            validate(&ValueKind::Speed, "10G"),
+            Err(ValueError::InvalidSpeed)
+        );
+        assert_eq!(
+            validate(&ValueKind::Speed, ".5M"),
+            Err(ValueError::InvalidSpeed)
+        );
+        assert_eq!(
+            validate(&ValueKind::Speed, ""),
+            Err(ValueError::InvalidSpeed)
+        );
+
+        assert_eq!(validate(&ValueKind::Ratio, "0"), Ok(()));
+        assert_eq!(validate(&ValueKind::Ratio, "1.0"), Ok(()));
+        assert_eq!(validate(&ValueKind::Ratio, "2.5"), Ok(()));
+        assert_eq!(
+            validate(&ValueKind::Ratio, "-1.0"),
+            Err(ValueError::InvalidRatio)
+        );
+        assert_eq!(
+            validate(&ValueKind::Ratio, "NaN"),
+            Err(ValueError::InvalidRatio)
+        );
+
+        assert_eq!(validate(&ValueKind::Proxy, ""), Ok(()));
+        assert_eq!(validate(&ValueKind::Proxy, "127.0.0.1:7890"), Ok(()));
+        assert_eq!(validate(&ValueKind::Proxy, "http://127.0.0.1:7890"), Ok(()));
+        assert_eq!(
+            validate(&ValueKind::Proxy, "https://user:pass@proxy.local:8443"),
+            Ok(())
+        );
+        assert_eq!(validate(&ValueKind::Proxy, "http://[::1]:7890"), Ok(()));
+        assert_eq!(
+            validate(&ValueKind::Proxy, "socks5://127.0.0.1:1080"),
+            Err(ValueError::InvalidProxy)
+        );
+        assert_eq!(
+            validate(&ValueKind::Proxy, "http://127.0.0.1:0"),
+            Err(ValueError::InvalidProxy)
+        );
+        assert_eq!(
+            validate(&ValueKind::Proxy, "http://127.0.0.1:65536"),
+            Err(ValueError::InvalidProxy)
+        );
+        assert_eq!(
+            validate(&ValueKind::Proxy, "http://127.0.0.1"),
+            Err(ValueError::InvalidProxy)
+        );
+        assert_eq!(
+            validate(&ValueKind::Proxy, "http://:7890"),
+            Err(ValueError::InvalidProxy)
+        );
+    }
+
+    #[test]
+    fn hot_reloadable_table_is_sorted_and_accurate() {
+        for pair in HOT_RELOADABLE_KEYS.windows(2) {
+            assert!(pair[0] < pair[1], "table not strictly sorted at {:?}", pair);
+        }
+
+        // Explicitly hot-reloadable options from changeGlobalOption & Input File
+        for hot in [
+            "bt-max-open-files",
+            "download-result",
+            "keep-unfinished-download-result",
+            "log",
+            "log-level",
+            "max-concurrent-downloads",
+            "max-download-result",
+            "max-overall-download-limit",
+            "max-overall-upload-limit",
+            "optimize-concurrent-downloads",
+            "save-cookies",
+            "save-session",
+            "server-stat-of",
+            "all-proxy",
+            "dir",
+            "split",
+            "max-connection-per-server",
+            "seed-ratio",
+            "seed-time",
+            "bt-tracker",
+            "user-agent",
+            "header",
+            "continue",
+            "max-download-limit",
+            "min-split-size",
+            "timeout",
+            "max-tries",
+            "retry-wait",
+        ] {
+            assert!(is_hot_reloadable(hot), "{hot} must be hot-reloadable");
+        }
+
+        // Excluded Input File options & restart-required global options
+        for restart in [
+            "checksum",
+            "index-out",
+            "out",
+            "pause",
+            "select-file",
+            "rpc-listen-port",
+            "rpc-secret",
+            "enable-rpc",
+            "listen-port",
+            "enable-dht",
+            "disk-cache",
+            "input-file",
+        ] {
+            assert!(
+                !is_hot_reloadable(restart),
+                "{restart} must require restart"
+            );
+        }
+    }
+}
