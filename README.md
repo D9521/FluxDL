@@ -1,0 +1,109 @@
+# FluxDL
+
+<p align="center">
+  <img src="assets/app-icon.png" width="96" height="96" alt="FluxDL Icon" />
+</p>
+
+<p align="center">
+  <strong>極致輕量、現代極簡的桌面端下載管理器</strong><br />
+  基於 <strong>aria2</strong>（後端）+ <strong>Rust</strong> + <strong>Slint</strong>（原生前端）打造
+</p>
+
+---
+
+## 核心特色
+
+- **原生輕量與快速**：無 Electron、無 WebView、無 Qt 執行環境，Windows Release 單檔僅約 **9.2 MB**，啟動迅速、低記憶體佔用。
+- **現代極簡介面**：參考 Linear 與 macOS 系統設定風格，支援**跟隨系統 / 淺色 / 深色**主題，內建**繁體中文 / English** 即時切換。
+- **分層配置與無損雙向同步**：
+  - 設置頁面僅保留高頻核心選項（下載路徑、並發數、分片數、限速、代理、做種比例與 Aria2 RPC）。
+  - 進階用戶可直接點「開啟 `aria2.conf` 進階配置」用系統編輯器精調所有 aria2 參數。
+  - 內建**行級無損修補引擎**與防抖檔案監聽：前端改設定 100% 保留原有註釋、空行與進階參數；外部編輯 `aria2.conf` 保存後自動熱更新至運行中的 `aria2c` 與介面，遇到語法錯誤亦不崩潰並保留上次有效狀態。
+- **完整進程防護**：Windows 靜默啟動（無黑色終端視窗）、關閉視窗優雅執行 `aria2.shutdown` 保存 `aria2.session`，並搭配 `--stop-with-process` 與 Windows Job Object，杜絕殘留孤兒 `aria2c` 進程。
+- **多協議下載**：支援 HTTP / HTTPS 批次連結、Magnet 磁力連結與本地 `.torrent` 種子。
+
+---
+
+## 快速開始（Windows）
+
+### 方式一：下載開箱即用包（推薦）
+
+1. 前往本倉庫的 **Releases** 頁面下載 `FluxDL-v0.1.0-win64.zip`。
+2. 解壓縮至任意資料夾（內含 `fluxdl.exe` 與 `aria2c.exe`）。
+3. 直接雙擊 **`fluxdl.exe`** 即可使用，無需任何安裝步驟。
+
+> **綠色免安裝（Portable）模式**：預設配置檔存放於 `%APPDATA%\FluxDL\`。若希望所有配置（`aria2.conf`、`aria2.session`、`ui.ini`）跟著程式資料夾走，只需在 `fluxdl.exe` 同級目錄建立一個名為 `portable` 的空白檔案（無副檔名），重啟後就會自動改存於 `data\` 目錄。
+
+### 方式二：單獨使用 `fluxdl.exe`
+
+FluxDL 啟動時會依序從以下位置自動尋找 `aria2c.exe`：
+1. `fluxdl.exe` 同級目錄（優先）
+2. 系統 `PATH` 環境變數（支援 Scoop `.shim` 自動解析）
+
+若您本機尚未安裝 `aria2`，可任選其一：
+```powershell
+winget install aria2.aria2
+# 或
+scoop install aria2
+```
+
+---
+
+## 日常使用指南
+
+### 1. 新增與管理下載任務
+- 點擊頂部 **「＋ 新建任務」**，可輸入多行 HTTP/HTTPS URL 或 `magnet:?...` 磁力連結（每行建立一個獨立任務），或點擊 **「選擇 `.torrent` 檔案…」** 匯入本地種子，並可自訂該任務的儲存位置。
+- 將滑鼠移至任務列上方即可操作：**暫停 / 繼續**、**開啟所在資料夾**、**刪除**（可勾選是否同時安全刪除本地檔案與 `.aria2` 控制檔）。
+
+### 2. 搭配瀏覽器擴充套件自動接管下載（RPC）
+FluxDL 內建 Aria2 RPC 設定與即時端點顯示，可直接搭配 **Aria2 Explorer**、**Aria2 for Chrome** 或 **AriaNg** 等工具：
+
+1. 在 FluxDL 開啟 **「設置 → ARIA2 RPC」**。
+2. 開啟 **「允許跨域存取（CORS）」**。
+3. 點擊 **「隨機生成」** 產生固定 RPC 密鑰（或自行輸入），接著點擊卡片底部的 **「重啟後端」** 使設定生效。
+4. 在瀏覽器擴充套件的設定中，填入：
+   - **RPC 位址**：複製 FluxDL 顯示的「目前 RPC 端點」（預設 `http://127.0.0.1:6800/jsonrpc`）
+   - **RPC 密鑰**：貼上步驟 3 設定的密鑰
+5. 儲存後，瀏覽器點擊下載即可自動轉交給 FluxDL 多線程高速下載。
+
+### 3. 進階配置與雙向同步
+- 點擊 **「設置 → 進階配置 → 開啟 `aria2.conf` 進階配置」** 即可用系統預設編輯器（如 VS Code、記事本）直接編輯完整設定檔。
+- 支援熱更新的選項（例如 `split`、`max-overall-download-limit`、`bt-tracker` 等）存檔後約 400ms 內自動推送生效；無法熱更新的啟動選項（例如 `rpc-listen-port`、`rpc-secret`）會自動提示「需重啟後端」，一鍵即可平滑重啟。
+
+---
+
+## 從原始碼編譯
+
+### 環境需求
+- **Rust**：Stable 工具鏈（Edition 2024，測試於 Rust 1.100.1 MSVC）
+- **Windows**：Visual Studio 2022 Build Tools（含 C++ 工作負載與 Windows SDK `rc.exe`）
+- **aria2**：系統 PATH 或程式同級目錄中有 `aria2c.exe`
+
+### 編譯與測試指令
+```powershell
+# 執行全部單元測試與整合測試（含真實 aria2c 生命週期與 i18n 覆蓋測試）
+cargo test
+
+# 靜態檢查
+cargo clippy --all-targets -- -D warnings
+
+# 建置最佳化 Release 單檔（輸出至 target\release\fluxdl.exe）
+cargo build --release
+```
+
+> **渲染器說明**：預設優先使用 **FemtoVG (OpenGL)**，若在無 GPU / 遠端桌面環境無法初始化 OpenGL，會自動無縫降級至 **Software** 渲染器；亦可透過環境變數 `$env:SLINT_BACKEND = "winit-software"` 強制指定。
+
+---
+
+## 專案文件
+
+- 架構設計：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 階段規格：[docs/specs/PHASE2_SPEC.md](docs/specs/PHASE2_SPEC.md)、[docs/specs/PHASE3_SPEC.md](docs/specs/PHASE3_SPEC.md)
+- 驗收清單：[docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)
+
+---
+
+## 授權條款（License）
+
+- 本專案使用 [Slint](https://slint.dev/) 開源授權（**GPL-3.0**），FluxDL 原始碼亦以 **GPL-3.0** 釋出。
+- 發佈壓縮包所隨附之 `aria2c.exe` 來自官方 [aria2](https://github.com/aria2/aria2) 專案，依 **GPL-2.0-or-later（含 OpenSSL 例外條款）** 授權，完整授權條文隨附於發佈包中。
