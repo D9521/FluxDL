@@ -1,0 +1,275 @@
+import { TextEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { FluxButton, FluxIconButton, ButtonVariant } from "controls.slint";
+
+export global ErrorReason {
+    pure public function for-code(code: string) -> string {
+        if code == "1" { return @tr("Unknown error"); }
+        if code == "2" { return @tr("Timed out"); }
+        if code == "3" { return @tr("Resource not found (404)"); }
+        if code == "4" { return @tr("Resource not found (max retries)"); }
+        if code == "5" { return @tr("Download too slow"); }
+        if code == "6" { return @tr("Network error"); }
+        if code == "8" { return @tr("Server does not support resume"); }
+        if code == "9" { return @tr("Not enough disk space"); }
+        if code == "11" { return @tr("Already downloading the same file"); }
+        if code == "12" { return @tr("Already downloading the same torrent"); }
+        if code == "13" { return @tr("File already exists"); }
+        if code == "14" { return @tr("Failed to rename file"); }
+        if code == "15" { return @tr("Could not open existing file"); }
+        if code == "16" { return @tr("Could not create or write file"); }
+        if code == "17" { return @tr("File I/O error"); }
+        if code == "18" { return @tr("Could not create directory"); }
+        if code == "19" { return @tr("DNS resolution failed"); }
+        if code == "21" { return @tr("FTP command failed"); }
+        if code == "22" { return @tr("HTTP response error"); }
+        if code == "23" { return @tr("Too many redirects"); }
+        if code == "24" { return @tr("Authorization failed"); }
+        if code == "25" { return @tr("Invalid bencoded torrent file"); }
+        if code == "26" { return @tr("Corrupted or incomplete .torrent file"); }
+        if code == "27" { return @tr("Invalid Magnet URI"); }
+        if code == "28" { return @tr("Invalid or unsupported option"); }
+        if code == "29" { return @tr("Remote server overloaded or unavailable (503)"); }
+        if code == "32" { return @tr("Checksum verification failed"); }
+        if code != "" { return @tr("Error ({0})", code); }
+        return @tr("Error");
+    }
+}
+
+export component ErrorDetailDialog inherits Rectangle {
+    in-out property <bool> open: false;
+    in property <string> task-gid: "";
+    in property <string> task-name: "";
+    in property <string> error-code: "";
+    in property <string> error-message: "";
+    in property <string> primary-uri: "";
+    in property <string> save-dir: "";
+
+    callback retry(string);
+    callback copy-text(string);
+
+    property <string> reason-text: ErrorReason.for-code(error-code);
+    property <string> detail-text: error-message != ""
+        ? error-message
+        : @tr("No additional error message was reported by aria2.");
+
+    property <string> copy-payload: @tr("Task: {0}\nError code: {1} ({2})\nDetails: {3}",
+        task-name,
+        error-code != "" ? error-code : "-",
+        reason-text,
+        detail-text)
+        + (primary-uri != "" ? "\nURL: " + primary-uri : "")
+        + (save-dir != "" ? "\nDir: " + save-dir : "");
+
+    background: Theme.scrim;
+
+    TouchArea {
+        clicked => { root.open = false; }
+    }
+
+    Rectangle {
+        width: 540px;
+        height: 410px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.surface;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: Theme.sp-5;
+            spacing: Theme.sp-3;
+
+            // Dialog Header
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.danger-soft;
+
+                        Image {
+                            source: @image-url("../icons/alert-circle.svg");
+                            width: 16px;
+                            height: 16px;
+                            colorize: Theme.danger;
+                        }
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Download Error Details");
+                    color: Theme.text;
+                    font-size: Theme.fs-lg;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                FluxIconButton {
+                    icon: @image-url("../icons/close.svg");
+                    clicked => { root.open = false; }
+                }
+            }
+
+            // Task name & status badge
+            Rectangle {
+                border-radius: Theme.radius-md;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.bg;
+
+                VerticalLayout {
+                    padding: Theme.sp-3;
+                    spacing: 6px;
+
+                    Text {
+                        text: task-name;
+                        color: Theme.text;
+                        font-size: Theme.fs-md;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+                        alignment: start;
+
+                        if error-code != "": Rectangle {
+                            height: 22px;
+                            border-radius: 4px;
+                            background: Theme.danger-soft;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+
+                                Text {
+                                    text: @tr("Code {0}", error-code);
+                                    color: Theme.danger;
+                                    font-size: Theme.fs-xs;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: reason-text;
+                            color: Theme.danger;
+                            font-size: Theme.fs-sm;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            // Raw error message from aria2 (selectable & scrollable)
+            Text {
+                text: @tr("Error message");
+                color: Theme.text-2;
+                font-size: Theme.fs-xs;
+                font-weight: 600;
+            }
+
+            TextEdit {
+                vertical-stretch: 1;
+                text: root.detail-text;
+                read-only: true;
+                wrap: word-wrap;
+                font-size: Theme.fs-sm;
+            }
+
+            // Optional source URL and target folder
+            if primary-uri != "" || save-dir != "": VerticalLayout {
+                spacing: 4px;
+
+                if primary-uri != "": HorizontalLayout {
+                    spacing: Theme.sp-2;
+
+                    Text {
+                        text: @tr("Source URL");
+                        color: Theme.text-2;
+                        font-size: Theme.fs-xs;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: primary-uri;
+                        color: Theme.text-3;
+                        font-size: Theme.fs-xs;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                if save-dir != "": HorizontalLayout {
+                    spacing: Theme.sp-2;
+
+                    Text {
+                        text: @tr("Save to");
+                        color: Theme.text-2;
+                        font-size: Theme.fs-xs;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: save-dir;
+                        color: Theme.text-3;
+                        font-size: Theme.fs-xs;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+
+            // Footer actions
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+
+                FluxButton {
+                    text: @tr("Copy Error");
+                    icon: @image-url("../icons/copy.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.copy-text(root.copy-payload); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                FluxButton {
+                    text: @tr("Close");
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.open = false; }
+                }
+
+                if task-gid != "": FluxButton {
+                    text: @tr("Retry");
+                    icon: @image-url("../icons/refresh.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.primary;
+                    clicked => {
+                        root.retry(root.task-gid);
+                        root.open = false;
+                    }
+                }
+            }
+        }
+    }
+}

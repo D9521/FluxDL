@@ -7,7 +7,7 @@ export component CompletedPage inherits Rectangle {
     in property <bool> is-filtered: false;
     callback open-file(string);
     callback copy-link(string);
-    callback reveal-folder(string);
+    callback reveal-folder(string, string);
     callback request-delete(string, string);
 
     background: Theme.bg;
@@ -62,7 +62,7 @@ export component CompletedPage inherits Rectangle {
                 is-completed-page: true;
                 open-file(path) => { root.open-file(path); }
                 copy-link(uri) => { root.copy-link(uri); }
-                reveal-folder(path) => { root.reveal-folder(path); }
+                reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
                 request-delete(gid, name) => { root.request-delete(gid, name); }
             }
         }

@@ -50,6 +50,7 @@ mod tests {
             path: "D:\\dl\\file.bin".to_string(),
             dir: "D:\\dl".to_string(),
             error_code: String::new(),
+            error_message: String::new(),
             primary_uri: "https://example.com/file.bin".to_string(),
         }
     }

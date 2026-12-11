@@ -590,10 +590,17 @@ pub fn wire_window(
             let _ = platform::open_path(Path::new(p));
         }
     });
-    window.on_reveal_folder(|path| {
+    window.on_reveal_folder(|path, dir| {
         let p = path.as_str().trim();
-        if !p.is_empty() {
-            let _ = platform::reveal_in_folder(Path::new(p));
+        let d = dir.as_str().trim();
+        let primary = if !p.is_empty() {
+            Path::new(p)
+        } else {
+            Path::new(d)
+        };
+        let fallback = (!d.is_empty()).then(|| Path::new(d));
+        if !primary.as_os_str().is_empty() {
+            let _ = platform::reveal_in_folder_with_fallback(primary, fallback);
         }
     });
 
@@ -838,6 +845,7 @@ fn to_slint_row(v: TaskView) -> TaskRowData {
         path: SharedString::from(v.path),
         dir: SharedString::from(v.dir),
         error_code: SharedString::from(v.error_code),
+        error_message: SharedString::from(v.error_message),
         primary_uri: SharedString::from(v.primary_uri),
     }
 }

@@ -75,6 +75,8 @@ pub struct TaskView {
     pub path: String,
     pub dir: String,
     pub error_code: String,
+    /// Detailed error message reported by aria2 when the task fails.
+    pub error_message: String,
     /// Original download URI or magnet link for one-click copy / retry.
     pub primary_uri: String,
 }

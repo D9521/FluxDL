@@ -1,5 +1,6 @@
 import { Theme, TaskRowData, TaskState, TaskKind } from "../theme.slint";
 import { FluxIconButton } from "controls.slint";
+import { ErrorReason } from "error_detail_dialog.slint";
 
 export component TaskRow inherits Rectangle {
     in property <TaskRowData> task;
@@ -9,7 +10,8 @@ export component TaskRow inherits Rectangle {
     callback retry(string);
     callback copy-link(string);
     callback open-file(string);
-    callback reveal-folder(string);
+    callback reveal-folder(string, string);
+    callback show-error(TaskRowData);
     callback request-delete(string, string);
 
     height: is-completed-page ? 56px : 68px;
@@ -18,12 +20,14 @@ export component TaskRow inherits Rectangle {
     animate background { duration: Theme.anim; }
 
     property <bool> row-hovered: row-touch.has-hover
+        || btn-error.has-hover
         || btn-primary.has-hover
         || btn-copy.has-hover
         || btn-folder.has-hover
         || btn-delete.has-hover;
 
-    property <string> hover-tip: btn-primary.has-hover ? (is-completed-page ? @tr("Open file")
+    property <string> hover-tip: btn-error.has-hover ? @tr("Error details")
+        : btn-primary.has-hover ? (is-completed-page ? @tr("Open file")
             : task.state == TaskState.error ? @tr("Retry")
             : (task.state == TaskState.active || task.state == TaskState.waiting) ? @tr("Pause")
             : @tr("Resume"))
@@ -47,21 +51,15 @@ export component TaskRow inherits Rectangle {
         ? @tr("{0} · {1}", task.percent, size-text)
         : size-text;
 
-    property <string> error-reason: task.error-code == "2" ? @tr("Timed out")
-        : task.error-code == "3" ? @tr("Resource not found (404)")
-        : task.error-code == "6" ? @tr("Network error")
-        : task.error-code == "9" ? @tr("Not enough disk space")
-        : task.error-code == "13" ? @tr("File already exists")
-        : task.error-code == "19" ? @tr("DNS resolution failed")
-        : task.error-code == "22" ? @tr("HTTP response error")
-        : task.error-code == "24" ? @tr("Authorization failed")
-        : task.error-code != "" ? @tr("Error ({0})", task.error-code)
-        : @tr("Error");
+    property <string> error-reason: ErrorReason.for-code(task.error-code);
+    property <string> error-summary: task.error-message != ""
+        ? @tr("{0}: {1}", error-reason, task.error-message)
+        : error-reason;
 
     property <string> subtitle-text: is-completed-page ? size-text
         : task.state == TaskState.paused ? @tr("{0} · Paused", progress-size-text)
         : task.state == TaskState.waiting ? @tr("{0} · Waiting", progress-size-text)
-        : task.state == TaskState.error ? @tr("{0} · {1}", size-text, error-reason)
+        : task.state == TaskState.error ? @tr("{0} · {1}", size-text, error-summary)
         : (task.speed != "" && task.eta != ""
             ? @tr("{0} · {1} · ETA {2}", progress-size-text, task.speed, task.eta)
             : task.speed != ""
@@ -80,7 +78,12 @@ export component TaskRow inherits Rectangle {
     }
 
     row-touch := TouchArea {
-        mouse-cursor: is-completed-page ? pointer : default;
+        mouse-cursor: (is-completed-page || task.state == TaskState.error) ? pointer : default;
+        clicked => {
+            if !is-completed-page && task.state == TaskState.error {
+                root.show-error(task);
+            }
+        }
         double-clicked => {
             if is-completed-page {
                 root.open-file(task.path);
@@ -181,12 +184,20 @@ export component TaskRow inherits Rectangle {
         // Subtle action buttons (discoverable at rest, crisp on hover)
         VerticalLayout {
             alignment: center;
-            opacity: row-hovered ? 1.0 : 0.42;
+            opacity: (row-hovered || task.state == TaskState.error) ? 1.0 : 0.42;
             animate opacity { duration: Theme.anim; }
 
             HorizontalLayout {
                 spacing: 4px;
                 alignment: end;
+
+                btn-error := FluxIconButton {
+                    visible: !is-completed-page && task.state == TaskState.error;
+                    width: (!is-completed-page && task.state == TaskState.error) ? 28px : 0px;
+                    icon: @image-url("../icons/alert-circle.svg");
+                    danger: true;
+                    clicked => { root.show-error(task); }
+                }
 
                 btn-primary := FluxIconButton {
                     icon: is-completed-page ? @image-url("../icons/file-open.svg")
@@ -216,7 +227,7 @@ export component TaskRow inherits Rectangle {
 
                 btn-folder := FluxIconButton {
                     icon: @image-url("../icons/folder.svg");
-                    clicked => { root.reveal-folder(task.path != "" ? task.path : task.dir); }
+                    clicked => { root.reveal-folder(task.path, task.dir); }
                 }
 
                 btn-delete := FluxIconButton {

@@ -12,6 +12,7 @@ use crate::config_sync::document::{IssueKind, ParseIssue};
 use crate::config_sync::template::ensure_initialized;
 use crate::config_sync::watcher::{ConfWatcher, DEFAULT_DEBOUNCE, debounce, watch};
 use crate::config_sync::{ConfigError, ConfigSync, ExternalChange};
+use crate::platform::normalize_native_path;
 use crate::process_manager::{
     Aria2Process, SpawnConfig, StartError, find_aria2c, generate_secret, pick_port,
 };
@@ -603,12 +604,25 @@ fn to_task_view(task: DownloadStatus) -> TaskView {
             String::new()
         };
 
-    let path = task
+    let dir = normalize_native_path(Path::new(&task.dir))
+        .to_string_lossy()
+        .into_owned();
+
+    let raw_file = task
         .files
         .iter()
-        .find(|f| !f.path.is_empty() && !f.path.starts_with("[METADATA]"))
-        .map(|f| f.path.clone())
-        .unwrap_or_else(|| task.dir.clone());
+        .find(|f| f.selected && !f.path.is_empty() && !f.path.starts_with("[METADATA]"))
+        .or_else(|| {
+            task.files
+                .iter()
+                .find(|f| !f.path.is_empty() && !f.path.starts_with("[METADATA]"))
+        })
+        .map(|f| f.path.as_str());
+
+    let path = match raw_file {
+        Some(file_path) => resolve_task_file_path(&dir, file_path),
+        None => dir.clone(),
+    };
 
     let primary_uri = task
         .files
@@ -624,6 +638,15 @@ fn to_task_view(task: DownloadStatus) -> TaskView {
         })
         .unwrap_or_default();
 
+    let error_message = task
+        .error_message
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+
     TaskView {
         gid: task.gid,
         name,
@@ -636,10 +659,21 @@ fn to_task_view(task: DownloadStatus) -> TaskView {
         eta,
         kind,
         path,
-        dir: task.dir,
+        dir,
         error_code: task.error_code.unwrap_or_default(),
+        error_message,
         primary_uri,
     }
+}
+
+fn resolve_task_file_path(dir: &str, file_path: &str) -> String {
+    let norm_file = normalize_native_path(Path::new(file_path));
+    let resolved = if norm_file.is_absolute() || dir.is_empty() {
+        norm_file
+    } else {
+        normalize_native_path(&Path::new(dir).join(norm_file))
+    };
+    resolved.to_string_lossy().into_owned()
 }
 
 async fn handle_add_uris(
@@ -977,11 +1011,57 @@ fn first_conf_error(issues: &[ParseIssue], bad_values: &[(String, usize)]) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rpc_client::types::{FileEntry, UriEntry};
 
     #[test]
     fn adaptive_poll_interval_scales_with_active_tasks() {
         assert_eq!(next_poll_interval(0), Duration::from_secs(4));
         assert_eq!(next_poll_interval(1), Duration::from_secs(1));
         assert_eq!(next_poll_interval(10), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn to_task_view_preserves_error_message_and_normalizes_paths() {
+        let status = DownloadStatus {
+            gid: "abc123".into(),
+            status: TaskStatus::Error,
+            total_length: 1024,
+            completed_length: 0,
+            upload_length: 0,
+            download_speed: 0,
+            upload_speed: 0,
+            connections: 0,
+            error_code: Some("22".into()),
+            error_message: Some("  The response status is not successful. status=403 \n".into()),
+            dir: "D:/Downloads/".into(),
+            files: vec![FileEntry {
+                index: 1,
+                path: "D:\\Downloads/folder/archive.zip".into(),
+                length: 1024,
+                completed_length: 0,
+                selected: true,
+                uris: vec![UriEntry {
+                    uri: "https://example.com/archive.zip".into(),
+                    status: "used".into(),
+                }],
+            }],
+            bittorrent: None,
+            info_hash: None,
+            num_seeders: None,
+            seeder: None,
+        };
+
+        let view = to_task_view(status);
+        assert_eq!(view.state, TaskState::Error);
+        assert_eq!(view.error_code, "22");
+        assert_eq!(
+            view.error_message,
+            "The response status is not successful. status=403"
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(view.dir, r"D:\Downloads");
+            assert_eq!(view.path, r"D:\Downloads\folder\archive.zip");
+        }
     }
 }

@@ -17,6 +17,7 @@ import { StatusBar } from "components/status_bar.slint";
 import { GlobalBanner } from "components/banner.slint";
 import { NewTaskDialog } from "components/new_task_dialog.slint";
 import { ConfirmDeleteDialog, ConfirmClearCompletedDialog } from "components/confirm_dialog.slint";
+import { ErrorDetailDialog } from "components/error_detail_dialog.slint";
 import { DownloadsPage } from "pages/downloads.slint";
 import { CompletedPage } from "pages/completed.slint";
 import { SettingsPage } from "pages/settings.slint";
@@ -101,6 +102,13 @@ export component MainWindow inherits Window {
     property <string> delete-target-gid: "";
     property <string> delete-target-name: "";
     property <bool> clear-dialog-open: false;
+    property <bool> error-dialog-open: false;
+    property <string> error-target-gid: "";
+    property <string> error-target-name: "";
+    property <string> error-target-code: "";
+    property <string> error-target-message: "";
+    property <string> error-target-uri: "";
+    property <string> error-target-dir: "";
 
     // Toast notification
     in-out property <NoticeKind> toast-kind: NoticeKind.none;
@@ -157,7 +165,7 @@ export component MainWindow inherits Window {
     callback pause-all();
     callback resume-all();
     callback open-file(string);
-    callback reveal-folder(string);
+    callback reveal-folder(string, string);
     callback apply-setting(string, string);
     callback generate-rpc-secret();
     callback set-close-to-tray(bool);
@@ -209,9 +217,14 @@ export component MainWindow inherits Window {
                     root.clear-dialog-open = false;
                     return accept;
                 }
+                if root.error-dialog-open {
+                    root.error-dialog-open = false;
+                    return accept;
+                }
             }
             if event.modifiers.control && (event.text == "n" || event.text == "N") {
                 if !root.new-task-open && !root.delete-dialog-open && !root.clear-dialog-open
+                    && !root.error-dialog-open
                     && root.backend-status == BackendStatus.connected
                 {
                     root.open-new-task-dialog();
@@ -288,7 +301,16 @@ export component MainWindow inherits Window {
                         resume(gid) => { root.resume-task(gid); }
                         retry(gid) => { root.retry-task(gid); }
                         copy-link(uri) => { root.copy-text(uri); }
-                        reveal-folder(path) => { root.reveal-folder(path); }
+                        reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
+                        show-error(t) => {
+                            root.error-target-gid = t.gid;
+                            root.error-target-name = t.name;
+                            root.error-target-code = t.error-code;
+                            root.error-target-message = t.error-message;
+                            root.error-target-uri = t.primary-uri;
+                            root.error-target-dir = t.dir;
+                            root.error-dialog-open = true;
+                        }
                         request-delete(gid, name) => {
                             root.delete-target-gid = gid;
                             root.delete-target-name = name;
@@ -304,7 +326,7 @@ export component MainWindow inherits Window {
                         is-filtered: root.search-query != "";
                         open-file(path) => { root.open-file(path); }
                         copy-link(uri) => { root.copy-text(uri); }
-                        reveal-folder(path) => { root.reveal-folder(path); }
+                        reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
                         request-delete(gid, name) => {
                             root.delete-target-gid = gid;
                             root.delete-target-name = name;
@@ -403,6 +425,20 @@ export component MainWindow inherits Window {
             open <=> root.clear-dialog-open;
             count: root.total-completed-count;
             confirm => { root.clear-completed(); }
+        }
+
+        if root.error-dialog-open: ErrorDetailDialog {
+            width: parent.width;
+            height: parent.height;
+            open <=> root.error-dialog-open;
+            task-gid: root.error-target-gid;
+            task-name: root.error-target-name;
+            error-code: root.error-target-code;
+            error-message: root.error-target-message;
+            primary-uri: root.error-target-uri;
+            save-dir: root.error-target-dir;
+            retry(gid) => { root.retry-task(gid); }
+            copy-text(s) => { root.copy-text(s); }
         }
 
         // Floating Toast (bottom-right)

@@ -17,6 +17,62 @@ component SectionHeader inherits Text {
     font-weight: 600;
 }
 
+component CategoryNavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> has-dot: false;
+    in property <color> dot-color: Theme.warning;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    background: active ? Theme.accent-soft
+        : touch.pressed ? Theme.surface-pressed
+        : touch.has-hover ? Theme.surface-hover
+        : transparent;
+    animate background { duration: Theme.anim; }
+
+    if active: Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: 16px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: label;
+            color: active ? Theme.accent : (touch.has-hover ? Theme.text : Theme.text-2);
+            font-size: Theme.fs-sm;
+            font-weight: active ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if has-dot: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 4px;
+                background: dot-color;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component SettingsCard inherits Rectangle {
     border-radius: Theme.radius-md;
     border-width: 1px;
@@ -131,6 +187,45 @@ export component SettingsPage inherits Rectangle {
     property <bool> seed-ratio-invalid: false;
     property <bool> rpc-port-invalid: false;
 
+    // Settings category sidebar navigation & scroll-spy state
+    property <int> active-section: 0;
+    property <length> last-jump-content-y: 0px;
+    property <bool> has-jumped: false;
+    property <length> max-scroll: Math.max(0px, settings-scroll.content-height - settings-scroll.visible-height);
+
+    function jump-to-section(idx: int, section-y: length) {
+        root.active-section = idx;
+        root.last-jump-content-y = -Math.clamp(section-y - Theme.sp-5, 0px, root.max-scroll);
+        root.has-jumped = true;
+        settings-scroll.content-y = root.last-jump-content-y;
+    }
+
+    function on-settings-scrolled() {
+        if root.has-jumped && Math.abs(settings-scroll.content-y - root.last-jump-content-y) <= 2px {
+            return;
+        }
+        root.has-jumped = false;
+        if root.max-scroll > 0px && -settings-scroll.content-y >= root.max-scroll - 4px {
+            root.active-section = 6;
+            return;
+        }
+        if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-advanced.y {
+            root.active-section = 6;
+        } else if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-appearance.y {
+            root.active-section = 5;
+        } else if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-behavior.y {
+            root.active-section = 4;
+        } else if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-rpc.y {
+            root.active-section = 3;
+        } else if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-network.y {
+            root.active-section = 2;
+        } else if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-speed.y {
+            root.active-section = 1;
+        } else {
+            root.active-section = 0;
+        }
+    }
+
     public function clear-validation-errors() {
         down-limit-invalid = false;
         up-limit-invalid = false;
@@ -186,28 +281,111 @@ export component SettingsPage inherits Rectangle {
 
     background: Theme.bg;
 
-    ScrollView {
-        width: parent.width;
-        height: parent.height;
+    HorizontalLayout {
+        // Settings category quick-navigation column
+        Rectangle {
+            width: 164px;
+            background: Theme.bg;
 
-        VerticalLayout {
-            padding-left: Theme.sp-6;
-            padding-right: Theme.sp-6;
-            padding-top: Theme.sp-5;
-            padding-bottom: Theme.sp-6;
-            spacing: Theme.sp-5;
-
-            Text {
-                text: @tr("Only essential options are shown here. For advanced parameters, edit aria2.conf directly — changes sync automatically.");
-                color: Theme.text-2;
-                font-size: Theme.fs-sm;
-                wrap: word-wrap;
+            // Right 1px divider
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                height: parent.height;
+                background: Theme.border;
             }
 
-            // Downloads section
             VerticalLayout {
-                spacing: Theme.sp-2;
-                SectionHeader { text: @tr("DOWNLOADS"); }
+                padding-left: Theme.sp-3;
+                padding-right: Theme.sp-3;
+                padding-top: Theme.sp-5;
+                padding-bottom: Theme.sp-4;
+                spacing: 4px;
+                alignment: start;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-bottom: 6px;
+                    Text {
+                        text: @tr("CATEGORIES");
+                        color: Theme.text-3;
+                        font-size: Theme.fs-xs;
+                        font-weight: 600;
+                    }
+                }
+
+                CategoryNavItem {
+                    label: @tr("Download Settings");
+                    active: root.active-section == 0;
+                    clicked => { root.jump-to-section(0, 0px); }
+                }
+
+                CategoryNavItem {
+                    label: @tr("Speed Limits");
+                    active: root.active-section == 1;
+                    clicked => { root.jump-to-section(1, sec-speed.y); }
+                }
+
+                CategoryNavItem {
+                    label: @tr("Network & BT");
+                    active: root.active-section == 2;
+                    clicked => { root.jump-to-section(2, sec-network.y); }
+                }
+
+                CategoryNavItem {
+                    label: @tr("Aria2 RPC");
+                    active: root.active-section == 3;
+                    has-dot: root.sync-status == SyncStatus.restart-required;
+                    dot-color: Theme.warning;
+                    clicked => { root.jump-to-section(3, sec-rpc.y); }
+                }
+
+                CategoryNavItem {
+                    label: @tr("Behavior");
+                    active: root.active-section == 4;
+                    clicked => { root.jump-to-section(4, sec-behavior.y); }
+                }
+
+                CategoryNavItem {
+                    label: @tr("Appearance");
+                    active: root.active-section == 5;
+                    clicked => { root.jump-to-section(5, sec-appearance.y); }
+                }
+
+                CategoryNavItem {
+                    label: @tr("Advanced");
+                    active: root.active-section == 6;
+                    has-dot: root.sync-status == SyncStatus.conf-error
+                        || root.sync-status == SyncStatus.restart-required
+                        || root.sync-status == SyncStatus.backend-pending;
+                    dot-color: root.sync-status == SyncStatus.conf-error ? Theme.danger : Theme.warning;
+                    clicked => { root.jump-to-section(6, sec-advanced.y); }
+                }
+            }
+        }
+
+        settings-scroll := ScrollView {
+            horizontal-stretch: 1;
+            scrolled => { root.on-settings-scrolled(); }
+
+            settings-content := VerticalLayout {
+                padding-left: Theme.sp-5;
+                padding-right: Theme.sp-5;
+                padding-top: Theme.sp-5;
+                padding-bottom: Theme.sp-6;
+                spacing: Theme.sp-5;
+
+                Text {
+                    text: @tr("Only essential options are shown here. For advanced parameters, edit aria2.conf directly — changes sync automatically.");
+                    color: Theme.text-2;
+                    font-size: Theme.fs-sm;
+                    wrap: word-wrap;
+                }
+
+                // Downloads section
+                sec-downloads := VerticalLayout {
+                    spacing: Theme.sp-2;
+                    SectionHeader { text: @tr("DOWNLOADS"); }
 
                 SettingsCard {
                     SettingRow {
@@ -278,7 +456,7 @@ export component SettingsPage inherits Rectangle {
             }
 
             // Speed limits section
-            VerticalLayout {
+            sec-speed := VerticalLayout {
                 spacing: Theme.sp-2;
                 SectionHeader { text: @tr("SPEED LIMITS"); }
 
@@ -354,7 +532,7 @@ export component SettingsPage inherits Rectangle {
             }
 
             // Network & BitTorrent section
-            VerticalLayout {
+            sec-network := VerticalLayout {
                 spacing: Theme.sp-2;
                 SectionHeader { text: @tr("NETWORK & BITTORRENT"); }
 
@@ -366,7 +544,7 @@ export component SettingsPage inherits Rectangle {
                             : @tr("Leave empty to disable proxy");
 
                         FluxTextField {
-                            width: 240px;
+                            width: 216px;
                             text <=> root.setting-proxy;
                             placeholder: "http://127.0.0.1:7890";
                             invalid: proxy-invalid;
@@ -430,7 +608,7 @@ export component SettingsPage inherits Rectangle {
             }
 
             // Aria2 RPC section
-            VerticalLayout {
+            sec-rpc := VerticalLayout {
                 spacing: Theme.sp-2;
                 SectionHeader { text: @tr("ARIA2 RPC"); }
 
@@ -443,7 +621,7 @@ export component SettingsPage inherits Rectangle {
                             spacing: Theme.sp-2;
 
                             FluxTextField {
-                                width: 236px;
+                                width: 216px;
                                 text: active-rpc-endpoint;
                                 read-only: true;
                             }
@@ -503,7 +681,7 @@ export component SettingsPage inherits Rectangle {
                             spacing: Theme.sp-2;
 
                             FluxTextField {
-                                width: 196px;
+                                width: 172px;
                                 text <=> root.setting-rpc-secret;
                                 placeholder: @tr("Auto-generated");
                                 accepted(v) => {
@@ -603,7 +781,7 @@ export component SettingsPage inherits Rectangle {
             }
 
             // Behavior section
-            VerticalLayout {
+            sec-behavior := VerticalLayout {
                 spacing: Theme.sp-2;
                 SectionHeader { text: @tr("BEHAVIOR"); }
 
@@ -645,7 +823,7 @@ export component SettingsPage inherits Rectangle {
             }
 
             // Appearance section
-            VerticalLayout {
+            sec-appearance := VerticalLayout {
                 spacing: Theme.sp-2;
                 SectionHeader { text: @tr("APPEARANCE"); }
 
@@ -680,7 +858,7 @@ export component SettingsPage inherits Rectangle {
             }
 
             // Advanced / aria2.conf sync section
-            VerticalLayout {
+            sec-advanced := VerticalLayout {
                 spacing: Theme.sp-2;
                 SectionHeader { text: @tr("ADVANCED CONFIGURATION"); }
 
@@ -787,5 +965,6 @@ export component SettingsPage inherits Rectangle {
                 }
             }
         }
+    }
     }
 }

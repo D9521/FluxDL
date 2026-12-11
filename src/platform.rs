@@ -1,94 +1,262 @@
 //! OS shell helpers: reveal file in Explorer, open files/editor, clipboard, and login auto-start.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Resolved filesystem target for revealing a download in the OS file manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevealTarget {
+    /// Existing file to highlight inside its containing folder.
+    SelectFile(PathBuf),
+    /// Existing directory to open directly.
+    OpenDir(PathBuf),
+}
+
+/// Normalizes path separators and strips Windows extended-length (`\\?\`) prefixes
+/// so Win32 Shell APIs and `explorer.exe` always receive a native path.
+pub fn normalize_native_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        normalize_windows_path_str(&path.to_string_lossy())
+    }
+
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_path_str(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return PathBuf::new();
+    }
+
+    let replaced = trimmed.replace('/', "\\");
+    let stripped = if let Some(rest) = replaced.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = replaced.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        replaced
+    };
+
+    let is_unc = stripped.starts_with(r"\\");
+    let body = if is_unc {
+        stripped.trim_start_matches('\\')
+    } else {
+        stripped.as_str()
+    };
+
+    // Collapse repeated backslashes without losing the leading `\\` of UNC paths.
+    let mut cleaned = String::with_capacity(stripped.len());
+    if is_unc {
+        cleaned.push_str(r"\\");
+    }
+    let mut prev_sep = false;
+    for ch in body.chars() {
+        if ch == '\\' {
+            if !prev_sep {
+                cleaned.push('\\');
+                prev_sep = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_sep = false;
+        }
+    }
+
+    // Remove trailing backslash unless it is a drive root (e.g. `C:\`) or root `\`.
+    while cleaned.ends_with('\\') && cleaned.len() > 1 {
+        let bytes = cleaned.as_bytes();
+        if bytes.len() == 3 && bytes[1] == b':' {
+            break;
+        }
+        if is_unc && cleaned == r"\\" {
+            break;
+        }
+        cleaned.pop();
+    }
+
+    PathBuf::from(cleaned)
+}
+
+fn canonical_or_normalized(path: &Path) -> PathBuf {
+    match std::fs::canonicalize(path) {
+        Ok(canon) => normalize_native_path(&canon),
+        Err(_) => normalize_native_path(path),
+    }
+}
+
+/// Resolves the best existing file or ancestor directory to reveal for `path`,
+/// falling back to `fallback_dir` when `path` or its ancestors do not exist yet.
+pub fn resolve_reveal_target(path: &Path, fallback_dir: Option<&Path>) -> Option<RevealTarget> {
+    let norm_fallback = fallback_dir
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(normalize_native_path);
+
+    let norm_path = normalize_native_path(path);
+    let candidate = if norm_path.as_os_str().is_empty() {
+        norm_fallback.clone()?
+    } else if !norm_path.is_absolute() {
+        if let Some(ref dir) = norm_fallback {
+            normalize_native_path(&dir.join(&norm_path))
+        } else {
+            norm_path
+        }
+    } else {
+        norm_path
+    };
+
+    if candidate.is_file() {
+        return Some(RevealTarget::SelectFile(canonical_or_normalized(
+            &candidate,
+        )));
+    }
+    if candidate.is_dir() {
+        return Some(RevealTarget::OpenDir(canonical_or_normalized(&candidate)));
+    }
+
+    for ancestor in candidate.ancestors().skip(1) {
+        if !ancestor.as_os_str().is_empty() && ancestor.is_dir() {
+            return Some(RevealTarget::OpenDir(canonical_or_normalized(ancestor)));
+        }
+    }
+
+    if let Some(fallback) = norm_fallback {
+        if fallback.is_dir() {
+            return Some(RevealTarget::OpenDir(canonical_or_normalized(&fallback)));
+        }
+        for ancestor in fallback.ancestors().skip(1) {
+            if !ancestor.as_os_str().is_empty() && ancestor.is_dir() {
+                return Some(RevealTarget::OpenDir(canonical_or_normalized(ancestor)));
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(any(windows, test))]
+fn build_explorer_select_raw_arg(file_path: &Path) -> std::ffi::OsString {
+    // Explorer requires `/select,"C:\path\with spaces"` with quotes strictly around the path;
+    // quoting `/select,` itself causes Explorer to fall back to "This PC".
+    let mut raw = std::ffi::OsString::from("/select,\"");
+    raw.push(file_path.as_os_str());
+    raw.push("\"");
+    raw
+}
 
 /// Opens the containing folder and selects `path` when it exists as a file.
 pub fn reveal_in_folder(path: &Path) -> io::Result<()> {
+    reveal_in_folder_with_fallback(path, None)
+}
+
+/// Opens the containing folder and selects `path` when it exists as a file,
+/// falling back to `fallback_dir` or the nearest existing ancestor directory.
+pub fn reveal_in_folder_with_fallback(path: &Path, fallback_dir: Option<&Path>) -> io::Result<()> {
+    let target = resolve_reveal_target(path, fallback_dir).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no existing file or directory for {}", path.display()),
+        )
+    })?;
+
     #[cfg(windows)]
     {
-        if path.is_file() {
-            let mut arg = std::ffi::OsString::from("/select,");
-            arg.push(path.as_os_str());
-            Command::new("explorer.exe").arg(arg).spawn()?;
-            return Ok(());
+        match target {
+            RevealTarget::SelectFile(file_path) => {
+                if shell_open_and_select_item(&file_path).is_ok() {
+                    return Ok(());
+                }
+                use std::os::windows::process::CommandExt;
+                Command::new("explorer.exe")
+                    .raw_arg(build_explorer_select_raw_arg(&file_path))
+                    .spawn()?;
+                Ok(())
+            }
+            RevealTarget::OpenDir(dir_path) => {
+                if open_path(&dir_path).is_ok() {
+                    return Ok(());
+                }
+                Command::new("explorer.exe").arg(&dir_path).spawn()?;
+                Ok(())
+            }
         }
-        let target = if path.is_dir() {
-            path
-        } else {
-            path.parent().unwrap_or(path)
-        };
-        open_path(target)
     }
 
     #[cfg(target_os = "macos")]
     {
-        if path.is_file() {
-            Command::new("open").arg("-R").arg(path).spawn()?;
-        } else {
-            let target = if path.is_dir() {
-                path
-            } else {
-                path.parent().unwrap_or(path)
-            };
-            Command::new("open").arg(target).spawn()?;
+        match target {
+            RevealTarget::SelectFile(file_path) => {
+                Command::new("open").arg("-R").arg(file_path).spawn()?;
+            }
+            RevealTarget::OpenDir(dir_path) => {
+                Command::new("open").arg(dir_path).spawn()?;
+            }
         }
         Ok(())
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let target = if path.is_dir() {
-            path
-        } else {
-            path.parent().unwrap_or(path)
+        let dir = match target {
+            RevealTarget::SelectFile(ref file_path) => {
+                file_path.parent().unwrap_or(file_path).to_path_buf()
+            }
+            RevealTarget::OpenDir(dir_path) => dir_path,
         };
-        Command::new("xdg-open").arg(target).spawn()?;
+        Command::new("xdg-open").arg(dir).spawn()?;
         Ok(())
     }
 }
 
 /// Opens `conf` in the system default editor, falling back to `notepad.exe` on Windows if unassociated.
 pub fn open_in_editor(conf: &Path) -> io::Result<()> {
+    let normalized = normalize_native_path(conf);
+
     #[cfg(windows)]
     {
-        if shell_execute_open(conf).is_ok() {
+        if shell_execute_open(&normalized).is_ok() {
             return Ok(());
         }
-        Command::new("notepad.exe").arg(conf).spawn()?;
+        Command::new("notepad.exe").arg(&normalized).spawn()?;
         Ok(())
     }
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("open").arg("-t").arg(conf).spawn()?;
+        Command::new("open").arg("-t").arg(&normalized).spawn()?;
         Ok(())
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        Command::new("xdg-open").arg(conf).spawn()?;
+        Command::new("xdg-open").arg(&normalized).spawn()?;
         Ok(())
     }
 }
 
 /// Opens a file or directory using the system default handler.
 pub fn open_path(path: &Path) -> io::Result<()> {
+    let normalized = canonical_or_normalized(path);
+
     #[cfg(windows)]
     {
-        shell_execute_open(path)
+        shell_execute_open(&normalized)
     }
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("open").arg(path).spawn()?;
+        Command::new("open").arg(&normalized).spawn()?;
         Ok(())
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        Command::new("xdg-open").arg(path).spawn()?;
+        Command::new("xdg-open").arg(&normalized).spawn()?;
         Ok(())
     }
 }
@@ -171,6 +339,77 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> io::Result<()> {
     {
         let _ = (enabled, exe_path);
         Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn shell_open_and_select_item(path: &Path) -> io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ILCreateFromPathW(psz_path: *const u16) -> *mut c_void;
+        fn ILFindLastID(pidl: *const c_void) -> *const c_void;
+        fn ILFree(pidl: *const c_void);
+        fn SHOpenFolderAndSelectItems(
+            pidl_folder: *const c_void,
+            cidl: u32,
+            apidl: *const *const c_void,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
+    let item_wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let parent_wide: Option<Vec<u16>> =
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| {
+                p.as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect()
+            });
+
+    // SAFETY: All path buffers are NUL-terminated UTF-16; every non-null PIDL from
+    // `ILCreateFromPathW` is freed via `ILFree` before returning.
+    unsafe {
+        let item_pidl = ILCreateFromPathW(item_wide.as_ptr());
+        if item_pidl.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "ILCreateFromPathW returned null",
+            ));
+        }
+
+        // Passing `(parent_pidl, 1, &child_pidl)` ensures archive files such as `.zip`
+        // (which Windows Shell treats as folders) are selected in their parent directory
+        // rather than opened as a compressed folder.
+        let hr = if let Some(ref p_wide) = parent_wide {
+            let parent_pidl = ILCreateFromPathW(p_wide.as_ptr());
+            if !parent_pidl.is_null() {
+                let child_pidl = ILFindLastID(item_pidl);
+                let res = SHOpenFolderAndSelectItems(parent_pidl, 1, &raw const child_pidl, 0);
+                ILFree(parent_pidl);
+                res
+            } else {
+                SHOpenFolderAndSelectItems(item_pidl, 0, ptr::null(), 0)
+            }
+        } else {
+            SHOpenFolderAndSelectItems(item_pidl, 0, ptr::null(), 0)
+        };
+
+        ILFree(item_pidl);
+        if hr >= 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(hr))
+        }
     }
 }
 
@@ -410,5 +649,64 @@ mod tests {
             None
         );
         assert_eq!(extract_clipboard_download_urls("   \n  "), None);
+    }
+
+    #[test]
+    fn normalize_windows_path_fixes_mixed_slashes_and_verbatim_prefix() {
+        assert_eq!(
+            normalize_windows_path_str("D:/Downloads/sub/my file.zip"),
+            PathBuf::from(r"D:\Downloads\sub\my file.zip")
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"C:\Users\demo\Downloads/archive.iso"),
+            PathBuf::from(r"C:\Users\demo\Downloads\archive.iso")
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\?\D:\Downloads\\file.bin"),
+            PathBuf::from(r"D:\Downloads\file.bin")
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\?\UNC\server\share\dir/file.bin"),
+            PathBuf::from(r"\\server\share\dir\file.bin")
+        );
+        assert_eq!(normalize_windows_path_str("C:/"), PathBuf::from(r"C:\"));
+    }
+
+    #[test]
+    fn explorer_select_raw_arg_quotes_only_path() {
+        let arg = build_explorer_select_raw_arg(Path::new(r"D:\My Downloads\report, 2026.pdf"));
+        assert_eq!(arg, r#"/select,"D:\My Downloads\report, 2026.pdf""#);
+    }
+
+    #[test]
+    fn resolve_reveal_target_selects_existing_file_and_falls_back_to_existing_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dl_dir = tmp.path().join("My Downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let file = dl_dir.join("hello world.bin");
+        std::fs::write(&file, b"ok").unwrap();
+
+        // Simulate aria2 returning mixed forward/backward slashes.
+        let mixed = format!("{}/hello world.bin", dl_dir.display());
+        let target = resolve_reveal_target(Path::new(&mixed), Some(&dl_dir)).unwrap();
+        assert!(matches!(target, RevealTarget::SelectFile(ref p) if p.is_file()));
+        #[cfg(windows)]
+        if let RevealTarget::SelectFile(p) = target {
+            assert!(!p.to_string_lossy().contains('/'));
+            assert!(!p.to_string_lossy().starts_with(r"\\?\"));
+        }
+
+        // Missing file inside missing nested subdir falls back to the nearest existing ancestor dir.
+        let missing = dl_dir.join("Album").join("Disc1").join("track.flac");
+        let fallback_target = resolve_reveal_target(&missing, Some(&dl_dir)).unwrap();
+        assert_eq!(
+            fallback_target,
+            RevealTarget::OpenDir(canonical_or_normalized(&dl_dir))
+        );
+
+        // Relative filename resolves against fallback_dir.
+        let rel_target =
+            resolve_reveal_target(Path::new("hello world.bin"), Some(&dl_dir)).unwrap();
+        assert!(matches!(rel_target, RevealTarget::SelectFile(ref p) if p.is_file()));
     }
 }
