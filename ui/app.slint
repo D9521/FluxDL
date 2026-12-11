@@ -74,15 +74,40 @@ export component MainWindow inherits Window {
     in-out property <int> setting-max-concurrent: 5;
     in-out property <int> setting-max-conn-per-server: 16;
     in-out property <int> setting-split: 16;
+    in-out property <bool> setting-continue: true;
+    in-out property <bool> setting-auto-rename: true;
+    in-out property <bool> setting-allow-overwrite: false;
+    in-out property <int> setting-file-alloc-index: 0;
+    in-out property <string> setting-disk-cache: "16M";
+    in-out property <bool> setting-check-integrity: false;
     in-out property <string> setting-down-limit: "0";
     in-out property <string> setting-up-limit: "0";
+    in-out property <string> setting-task-down-limit: "0";
+    in-out property <string> setting-task-up-limit: "0";
+    in-out property <string> setting-lowest-speed: "0";
     in-out property <string> setting-proxy: "";
+    in-out property <string> setting-no-proxy: "";
+    in-out property <string> setting-user-agent: "";
+    in-out property <int> setting-timeout: 60;
+    in-out property <int> setting-max-tries: 5;
+    in-out property <int> setting-retry-wait: 5;
     in-out property <string> setting-seed-ratio: "1.0";
+    in-out property <int> setting-seed-time: 0;
+    in-out property <bool> setting-enable-dht: true;
+    in-out property <bool> setting-enable-pex: true;
+    in-out property <bool> setting-enable-lpd: false;
+    in-out property <int> setting-bt-max-peers: 55;
+    in-out property <string> setting-listen-port: "6881-6999";
+    in-out property <bool> setting-bt-save-metadata: false;
+    in-out property <bool> setting-bt-force-encryption: false;
+    in-out property <string> setting-bt-tracker: "";
     in-out property <string> setting-rpc-port: "6800";
     in-out property <string> setting-rpc-secret: "";
     in-out property <bool> setting-rpc-allow-origin: false;
     in-out property <bool> setting-rpc-listen-all: false;
     in property <string> active-rpc-endpoint: "";
+    in-out property <int> setting-save-session-interval: 30;
+    in-out property <int> setting-log-level-index: 3;
 
     // Preferences
     in-out property <int> theme-index: 0;
@@ -90,6 +115,11 @@ export component MainWindow inherits Window {
     in-out property <bool> pref-close-to-tray: true;
     in-out property <bool> pref-autostart: false;
     in-out property <bool> pref-notify-complete: true;
+    in-out property <bool> pref-clipboard-prefill: true;
+    in-out property <bool> pref-watch-clipboard: false;
+    in-out property <bool> pref-default-delete-files: false;
+    in-out property <int> pref-after-all-done: 0;
+    in-out property <bool> shutdown-pending: false;
 
     // Dialog states (accessible by Rust for async file picker & clipboard prefill)
     in-out property <bool> new-task-open: false;
@@ -101,6 +131,7 @@ export component MainWindow inherits Window {
     property <bool> delete-dialog-open: false;
     property <string> delete-target-gid: "";
     property <string> delete-target-name: "";
+    property <bool> delete-dialog-delete-files: false;
     property <bool> clear-dialog-open: false;
     property <bool> error-dialog-open: false;
     property <string> error-target-gid: "";
@@ -171,9 +202,15 @@ export component MainWindow inherits Window {
     callback set-close-to-tray(bool);
     callback set-autostart(bool);
     callback set-notify-complete(bool);
+    callback set-clipboard-prefill(bool);
+    callback set-watch-clipboard(bool);
+    callback set-default-delete-files(bool);
+    callback set-after-all-done(int);
+    callback cancel-shutdown();
     callback set-theme-mode(int);
     callback set-language(int);
     callback open-conf();
+    callback open-conf-dir();
     callback pick-conf-path();
     callback reset-conf-path();
     callback reload-conf();
@@ -197,6 +234,9 @@ export component MainWindow inherits Window {
         : toast-kind == NoticeKind.config-reloaded ? @tr("Configuration reloaded")
         : toast-kind == NoticeKind.conf-path-switched ? @tr("Switched aria2.conf path")
         : toast-kind == NoticeKind.invalid-setting ? @tr("Invalid value for {0}", toast-detail)
+        : toast-kind == NoticeKind.sleep-triggered ? @tr("All downloads finished — entering sleep mode")
+        : toast-kind == NoticeKind.shutdown-scheduled ? @tr("All downloads finished — shutting down in 60s")
+        : toast-kind == NoticeKind.shutdown-cancelled ? @tr("Scheduled shutdown cancelled")
         : "";
 
     FocusScope {
@@ -314,6 +354,7 @@ export component MainWindow inherits Window {
                         request-delete(gid, name) => {
                             root.delete-target-gid = gid;
                             root.delete-target-name = name;
+                            root.delete-dialog-delete-files = root.pref-default-delete-files;
                             root.delete-dialog-open = true;
                         }
                         new-task => { root.open-new-task-dialog(); }
@@ -330,6 +371,7 @@ export component MainWindow inherits Window {
                         request-delete(gid, name) => {
                             root.delete-target-gid = gid;
                             root.delete-target-name = name;
+                            root.delete-dialog-delete-files = root.pref-default-delete-files;
                             root.delete-dialog-open = true;
                         }
                     }
@@ -342,20 +384,50 @@ export component MainWindow inherits Window {
                         setting-max-concurrent <=> root.setting-max-concurrent;
                         setting-max-conn-per-server <=> root.setting-max-conn-per-server;
                         setting-split <=> root.setting-split;
+                        setting-continue <=> root.setting-continue;
+                        setting-auto-rename <=> root.setting-auto-rename;
+                        setting-allow-overwrite <=> root.setting-allow-overwrite;
+                        setting-file-alloc-index <=> root.setting-file-alloc-index;
+                        setting-disk-cache <=> root.setting-disk-cache;
+                        setting-check-integrity <=> root.setting-check-integrity;
                         setting-down-limit <=> root.setting-down-limit;
                         setting-up-limit <=> root.setting-up-limit;
+                        setting-task-down-limit <=> root.setting-task-down-limit;
+                        setting-task-up-limit <=> root.setting-task-up-limit;
+                        setting-lowest-speed <=> root.setting-lowest-speed;
                         setting-proxy <=> root.setting-proxy;
+                        setting-no-proxy <=> root.setting-no-proxy;
+                        setting-user-agent <=> root.setting-user-agent;
+                        setting-timeout <=> root.setting-timeout;
+                        setting-max-tries <=> root.setting-max-tries;
+                        setting-retry-wait <=> root.setting-retry-wait;
                         setting-seed-ratio <=> root.setting-seed-ratio;
+                        setting-seed-time <=> root.setting-seed-time;
+                        setting-enable-dht <=> root.setting-enable-dht;
+                        setting-enable-pex <=> root.setting-enable-pex;
+                        setting-enable-lpd <=> root.setting-enable-lpd;
+                        setting-bt-max-peers <=> root.setting-bt-max-peers;
+                        setting-listen-port <=> root.setting-listen-port;
+                        setting-bt-save-metadata <=> root.setting-bt-save-metadata;
+                        setting-bt-force-encryption <=> root.setting-bt-force-encryption;
+                        setting-bt-tracker <=> root.setting-bt-tracker;
                         setting-rpc-port <=> root.setting-rpc-port;
                         setting-rpc-secret <=> root.setting-rpc-secret;
                         setting-rpc-allow-origin <=> root.setting-rpc-allow-origin;
                         setting-rpc-listen-all <=> root.setting-rpc-listen-all;
                         active-rpc-endpoint: root.active-rpc-endpoint;
+                        setting-save-session-interval <=> root.setting-save-session-interval;
+                        setting-log-level-index <=> root.setting-log-level-index;
                         theme-index <=> root.theme-index;
                         lang-index <=> root.lang-index;
                         pref-close-to-tray <=> root.pref-close-to-tray;
                         pref-autostart <=> root.pref-autostart;
                         pref-notify-complete <=> root.pref-notify-complete;
+                        pref-clipboard-prefill <=> root.pref-clipboard-prefill;
+                        pref-watch-clipboard <=> root.pref-watch-clipboard;
+                        pref-default-delete-files <=> root.pref-default-delete-files;
+                        pref-after-all-done <=> root.pref-after-all-done;
+                        shutdown-pending: root.shutdown-pending;
                         conf-path: root.conf-path;
                         conf-is-custom: root.conf-is-custom;
                         sync-status: root.sync-status;
@@ -371,12 +443,18 @@ export component MainWindow inherits Window {
                         set-close-to-tray(on) => { root.set-close-to-tray(on); }
                         set-autostart(on) => { root.set-autostart(on); }
                         set-notify-complete(on) => { root.set-notify-complete(on); }
+                        set-clipboard-prefill(on) => { root.set-clipboard-prefill(on); }
+                        set-watch-clipboard(on) => { root.set-watch-clipboard(on); }
+                        set-default-delete-files(on) => { root.set-default-delete-files(on); }
+                        set-after-all-done(idx) => { root.set-after-all-done(idx); }
+                        cancel-shutdown => { root.cancel-shutdown(); }
                         set-theme-mode(idx) => {
                             root.apply-color-scheme(idx);
                             root.set-theme-mode(idx);
                         }
                         set-language(idx) => { root.set-language(idx); }
                         open-conf => { root.open-conf(); }
+                        open-conf-dir => { root.open-conf-dir(); }
                         pick-conf-path => { root.pick-conf-path(); }
                         reset-conf-path => { root.reset-conf-path(); }
                         reload-conf => { root.reload-conf(); }
@@ -416,6 +494,7 @@ export component MainWindow inherits Window {
             open <=> root.delete-dialog-open;
             task-gid: root.delete-target-gid;
             task-name: root.delete-target-name;
+            delete-files <=> root.delete-dialog-delete-files;
             confirm(gid, del) => { root.remove-task(gid, del); }
         }
 

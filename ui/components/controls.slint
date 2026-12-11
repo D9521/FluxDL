@@ -157,14 +157,24 @@ export component FluxNumberStepper inherits Rectangle {
     in-out property <int> value: 1;
     in property <int> minimum: 1;
     in property <int> maximum: 64;
+    in property <int> step: 1;
     callback changed-value(int);
 
-    width: 108px;
+    width: 116px;
     height: 30px;
     border-radius: Theme.radius-sm;
     border-width: 1px;
-    border-color: Theme.border;
+    border-color: num-input.has-focus ? Theme.accent : Theme.border;
     background: Theme.input-bg;
+    animate border-color { duration: Theme.anim; }
+
+    function commit-text(raw: string) {
+        if raw.is-float() {
+            root.value = Math.clamp(Math.round(raw.to-float()), root.minimum, root.maximum);
+            root.changed-value(root.value);
+        }
+        num-input.text = root.value;
+    }
 
     HorizontalLayout {
         Rectangle {
@@ -188,7 +198,7 @@ export component FluxNumberStepper inherits Rectangle {
                 mouse-cursor: value > minimum ? pointer : default;
                 clicked => {
                     if root.value > root.minimum {
-                        root.value -= 1;
+                        root.value = Math.max(root.minimum, root.value - root.step);
                         root.changed-value(root.value);
                     }
                 }
@@ -200,7 +210,7 @@ export component FluxNumberStepper inherits Rectangle {
             background: Theme.border;
         }
 
-        Text {
+        num-input := TextInput {
             horizontal-stretch: 1;
             text: root.value;
             color: Theme.text;
@@ -208,6 +218,16 @@ export component FluxNumberStepper inherits Rectangle {
             font-weight: 500;
             horizontal-alignment: center;
             vertical-alignment: center;
+            single-line: true;
+            input-type: InputType.number;
+            selection-background-color: Theme.accent-soft;
+            selection-foreground-color: Theme.text;
+            accepted => { root.commit-text(self.text); }
+            changed has-focus => {
+                if !self.has-focus {
+                    root.commit-text(self.text);
+                }
+            }
         }
 
         Rectangle {
@@ -236,7 +256,7 @@ export component FluxNumberStepper inherits Rectangle {
                 mouse-cursor: value < maximum ? pointer : default;
                 clicked => {
                     if root.value < root.maximum {
-                        root.value += 1;
+                        root.value = Math.min(root.maximum, root.value + root.step);
                         root.changed-value(root.value);
                     }
                 }
@@ -504,6 +524,52 @@ export component FluxSegmented3 inherits Rectangle {
                     if root.current != 2 {
                         root.current = 2;
                         root.selected(2);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component FluxSegmented inherits Rectangle {
+    in property <[string]> options: [];
+    in-out property <int> current: 0;
+    callback selected(int);
+
+    height: 30px;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.sidebar;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+
+        for opt[idx] in options: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 4px;
+            background: root.current == idx ? Theme.surface : (seg-touch.has-hover ? Theme.surface-hover : transparent);
+            border-width: root.current == idx ? 1px : 0px;
+            border-color: Theme.border;
+            animate background { duration: Theme.anim; }
+
+            Text {
+                text: opt;
+                color: root.current == idx ? Theme.text : Theme.text-2;
+                font-size: Theme.fs-xs;
+                font-weight: root.current == idx ? 600 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            seg-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if root.current != idx {
+                        root.current = idx;
+                        root.selected(idx);
                     }
                 }
             }

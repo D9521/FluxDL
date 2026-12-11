@@ -1,0 +1,120 @@
+import { Theme } from "../../theme.slint";
+
+export component SectionHeader inherits Text {
+    color: Theme.text-2;
+    font-size: Theme.fs-xs;
+    font-weight: 600;
+}
+
+export component SettingsCard inherits Rectangle {
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.surface;
+
+    VerticalLayout {
+        @children
+    }
+}
+
+export component CardDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.border;
+}
+
+export component SettingRow inherits Rectangle {
+    in property <string> label;
+    in property <string> hint: "";
+
+    min-height: 58px;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: Theme.sp-4;
+        padding-right: Theme.sp-4;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: Theme.sp-4;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+
+            Text {
+                text: label;
+                color: Theme.text;
+                font-size: Theme.fs-md;
+                font-weight: 500;
+            }
+
+            if hint != "": Text {
+                text: hint;
+                color: Theme.text-2;
+                font-size: Theme.fs-xs;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+    }
+}
+
+export component CategoryNavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> has-dot: false;
+    in property <color> dot-color: Theme.warning;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    background: active ? Theme.accent-soft
+        : touch.pressed ? Theme.surface-pressed
+        : touch.has-hover ? Theme.surface-hover
+        : transparent;
+    animate background { duration: Theme.anim; }
+
+    if active: Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: 16px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: label;
+            color: active ? Theme.accent : (touch.has-hover ? Theme.text : Theme.text-2);
+            font-size: Theme.fs-sm;
+            font-weight: active ? 600 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if has-dot: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 4px;
+                background: dot-color;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

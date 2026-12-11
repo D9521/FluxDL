@@ -65,6 +65,50 @@ impl Lang {
     }
 }
 
+/// Action to execute automatically after all active downloads finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AfterAllDone {
+    #[default]
+    None,
+    Sleep,
+    Shutdown,
+}
+
+impl AfterAllDone {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AfterAllDone::None => "none",
+            AfterAllDone::Sleep => "sleep",
+            AfterAllDone::Shutdown => "shutdown",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(AfterAllDone::None),
+            "sleep" => Some(AfterAllDone::Sleep),
+            "shutdown" => Some(AfterAllDone::Shutdown),
+            _ => None,
+        }
+    }
+
+    pub fn to_index(self) -> i32 {
+        match self {
+            AfterAllDone::None => 0,
+            AfterAllDone::Sleep => 1,
+            AfterAllDone::Shutdown => 2,
+        }
+    }
+
+    pub fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => AfterAllDone::Sleep,
+            2 => AfterAllDone::Shutdown,
+            _ => AfterAllDone::None,
+        }
+    }
+}
+
 /// User interface and desktop behavior preferences persisted in `ui.ini`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiPrefs {
@@ -72,6 +116,10 @@ pub struct UiPrefs {
     pub language: Lang,
     pub close_to_tray: bool,
     pub notify_on_complete: bool,
+    pub clipboard_prefill: bool,
+    pub watch_clipboard: bool,
+    pub default_delete_files: bool,
+    pub after_all_done: AfterAllDone,
     pub window_width: u32,
     pub window_height: u32,
     /// Optional custom path to an external `aria2.conf` file.
@@ -85,6 +133,10 @@ impl Default for UiPrefs {
             language: Lang::ZhTw,
             close_to_tray: true,
             notify_on_complete: true,
+            clipboard_prefill: true,
+            watch_clipboard: false,
+            default_delete_files: false,
+            after_all_done: AfterAllDone::None,
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
             conf_path: None,
@@ -114,6 +166,22 @@ pub fn load_prefs(path: &Path) -> UiPrefs {
         .get("notify-on-complete")
         .and_then(parse_bool)
         .unwrap_or(true);
+    let clipboard_prefill = doc
+        .get("clipboard-prefill")
+        .and_then(parse_bool)
+        .unwrap_or(true);
+    let watch_clipboard = doc
+        .get("watch-clipboard")
+        .and_then(parse_bool)
+        .unwrap_or(false);
+    let default_delete_files = doc
+        .get("default-delete-files")
+        .and_then(parse_bool)
+        .unwrap_or(false);
+    let after_all_done = doc
+        .get("after-all-done")
+        .and_then(AfterAllDone::parse)
+        .unwrap_or_default();
     let window_width = doc
         .get("window-width")
         .and_then(|s| s.parse::<u32>().ok())
@@ -135,6 +203,10 @@ pub fn load_prefs(path: &Path) -> UiPrefs {
         language,
         close_to_tray,
         notify_on_complete,
+        clipboard_prefill,
+        watch_clipboard,
+        default_delete_files,
+        after_all_done,
         window_width,
         window_height,
         conf_path,
@@ -175,6 +247,31 @@ pub fn save_prefs(path: &Path, prefs: &UiPrefs) -> io::Result<()> {
             "false"
         },
     );
+    let _ = doc.set(
+        "clipboard-prefill",
+        if prefs.clipboard_prefill {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    let _ = doc.set(
+        "watch-clipboard",
+        if prefs.watch_clipboard {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    let _ = doc.set(
+        "default-delete-files",
+        if prefs.default_delete_files {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    let _ = doc.set("after-all-done", prefs.after_all_done.as_str());
     let _ = doc.set(
         "window-width",
         &prefs.window_width.clamp(MIN_WINDOW_WIDTH, 3840).to_string(),
@@ -232,6 +329,10 @@ mod tests {
             language: Lang::En,
             close_to_tray: false,
             notify_on_complete: false,
+            clipboard_prefill: false,
+            watch_clipboard: true,
+            default_delete_files: true,
+            after_all_done: AfterAllDone::Sleep,
             window_width: 1280,
             window_height: 800,
             conf_path: Some(PathBuf::from(r"D:\custom\aria2.conf")),
@@ -245,6 +346,10 @@ mod tests {
         assert!(raw.contains("language=en"));
         assert!(raw.contains("close-to-tray=false"));
         assert!(raw.contains("notify-on-complete=false"));
+        assert!(raw.contains("clipboard-prefill=false"));
+        assert!(raw.contains("watch-clipboard=true"));
+        assert!(raw.contains("default-delete-files=true"));
+        assert!(raw.contains("after-all-done=sleep"));
         assert!(raw.contains("window-width=1280"));
         assert!(raw.contains("window-height=800"));
         assert!(raw.contains(r"conf-path=D:\custom\aria2.conf"));

@@ -27,6 +27,8 @@ pub enum UiEvent {
         name: String,
         succeeded: bool,
     },
+    /// Emitted when at least one in-flight task finishes cleanly and no active/waiting/paused tasks remain.
+    AllTasksCompleted,
     Notice(Notice),
     ShutdownComplete,
 }
@@ -127,4 +129,7 @@ pub enum Notice {
     ConfigReloaded,
     ConfPathSwitched,
     InvalidSetting { key: String },
+    SleepTriggered,
+    ShutdownScheduled,
+    ShutdownCancelled,
 }

@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: FluxDL 0.1.1\n"
+"Project-Id-Version: FluxDL 0.1.2\n"
 "Language: zh_TW\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -548,3 +548,228 @@ msgstr "重新導向次數過多"
 
 msgid "Unknown error"
 msgstr "未知錯誤"
+
+msgid "After all downloads complete"
+msgstr "全部下載完成後動作"
+
+msgid "All downloads finished — entering sleep mode"
+msgstr "所有下載已完成，系統即將進入休眠"
+
+msgid "All downloads finished — shutting down in 60s"
+msgstr "所有下載已完成，系統將於 60 秒後關機"
+
+msgid "Allow overwriting existing files"
+msgstr "允許覆寫已存在檔案"
+
+msgid "Append a suffix (.1, .2) when a file with the same name already exists"
+msgstr "檔名衝突時自動加上 .1、.2 後綴，避免報錯檔案已存在"
+
+msgid "Auto-fill clipboard links in New Task"
+msgstr "開啟新建視窗時自動帶入剪貼簿"
+
+msgid "Auto-rename duplicate files"
+msgstr "自動重新命名重複檔案"
+
+msgid "Automatically continue partially downloaded files when possible"
+msgstr "網路中斷或重開後自動接著下載未完成的檔案"
+
+msgid "Automatically open New Task when you copy an HTTP, FTP, or Magnet link"
+msgstr "複製 HTTP、FTP 或 Magnet 連結時自動喚起新建任務視窗"
+
+msgid "BITTORRENT"
+msgstr "BITTORRENT"
+
+msgid "BitTorrent"
+msgstr "BitTorrent"
+
+msgid "BitTorrent listen ports"
+msgstr "BT 監聽埠範圍"
+
+msgid "Bypass proxy for hosts"
+msgstr "略過代理網域清單"
+
+msgid "Cancel Shutdown"
+msgstr "取消關機"
+
+msgid "Changes here sync losslessly with aria2.conf. For extra power-user flags, edit aria2.conf directly — changes sync automatically."
+msgstr "此處設定將無損同步至 aria2.conf；如需更細部的進階參數，可直接編輯 aria2.conf，修改會自動雙向同步。"
+
+msgid "Check \"Also delete local files\" by default"
+msgstr "刪除任務預設勾選「同時刪除本地檔案」"
+
+msgid "Check piece hashes for BitTorrent and checksum-verified downloads"
+msgstr "針對 BT 或含校驗碼的下載任務自動驗證檔案雜湊值"
+
+msgid "Close slow connections below this threshold (0 = disabled, e.g. 50K)"
+msgstr "下載速度低於此門檻時自動斷開慢速連線（0 = 停用，例如 50K）"
+
+msgid "Comma-separated hostnames or domains to connect directly"
+msgstr "以逗號分隔不走代理的主機或網域（直接連線）"
+
+msgid "Comma-separated tracker URLs appended to Magnet and torrent downloads"
+msgstr "以逗號（或換行）分隔的 Tracker 清單，附加至磁力與種子任務以加速下載"
+
+msgid "Connection timeout (seconds)"
+msgstr "連線逾時時間（秒）"
+
+msgid "Custom BitTorrent trackers"
+msgstr "自訂 BT Trackers 清單"
+
+msgid "Custom User-Agent"
+msgstr "自訂 User-Agent"
+
+msgid "Decentralized peer discovery for Magnet links (disable for private trackers). Takes effect after restart."
+msgstr "磁力連結與無 Tracker 種子的節點發現（PT 站建議關閉），修改後需重啟後端"
+
+msgid "Delay before retrying a failed request (0–600)"
+msgstr "失敗後等待幾秒再重新連線，避免被伺服器限流（0–600）"
+
+msgid "Discover peers downloading the same torrent on your local network"
+msgstr "在區域網路內自動尋找正在下載同一個種子的節點"
+
+msgid "Disk cache size"
+msgstr "磁碟快取大小"
+
+msgid "Enable DHT"
+msgstr "啟用 DHT 分散式網路"
+
+msgid "Enable Local Peer Discovery (LPD)"
+msgstr "啟用本地節點發現（LPD）"
+
+msgid "Enable Peer Exchange (PEX)"
+msgstr "啟用 PEX 節點交換"
+
+msgid "Encrypt peer traffic to reduce ISP throttling"
+msgstr "強制加密 BT 節點傳輸，降低 ISP 限速或干擾"
+
+msgid "Exchange peer lists with connected peers to find more sources"
+msgstr "與已連線節點交換其他下載來源清單以加速下載（PT 站建議關閉）"
+
+msgid "File pre-allocation"
+msgstr "檔案預分配方式"
+
+msgid "Force BitTorrent encryption"
+msgstr "強制 BT 加密連線"
+
+msgid "Invalid format. Use 0 or an integer with K/M (e.g. 16M, 32M)."
+msgstr "格式無效。請輸入 0 或整數加上 K/M 單位（例如 16M、32M）。"
+
+msgid "Invalid port range. Example: 6881-6999 or 6881"
+msgstr "埠號或範圍無效。範例：6881-6999 或 6881"
+
+msgid "Keep a local .torrent copy after resolving a Magnet link"
+msgstr "磁力連結取得中繼資料後自動保留本地 .torrent 檔案方便備份"
+
+msgid "Limit simultaneous BitTorrent peer connections (0 = unlimited, 0–500)"
+msgstr "限制單一 BT 任務最大連線節點數（0 = 不限，0–500）"
+
+msgid "Log level"
+msgstr "日誌層級"
+
+msgid "Lowest speed limit"
+msgstr "最低速度保護"
+
+msgid "Max download speed for a single task (0 = unlimited)"
+msgstr "單一任務最高下載速度上限（0 = 不限速）"
+
+msgid "Max peers per torrent"
+msgstr "單任務最大節點數"
+
+msgid "Max retries"
+msgstr "最大重試次數"
+
+msgid "Max seed time (minutes)"
+msgstr "最大做種時間（分鐘）"
+
+msgid "Max upload speed for a single BT task (0 = unlimited)"
+msgstr "單一 BT 任務最高上傳速度上限（0 = 不限速）"
+
+msgid "Monitor clipboard for download links"
+msgstr "背景監聽剪貼簿下載連結"
+
+msgid "NETWORK & CONNECTION"
+msgstr "網路與連線"
+
+msgid "Network & Connection"
+msgstr "網路與連線"
+
+msgid "None"
+msgstr "無動作"
+
+msgid "Open Config Folder"
+msgstr "開啟配置資料夾"
+
+msgid "Per-task download limit"
+msgstr "單任務下載限速"
+
+msgid "Per-task upload limit"
+msgstr "單任務上傳限速"
+
+msgid "Periodically save active queue to aria2.session (0 = only on exit, 0–3600). Takes effect after restart."
+msgstr "定期將下載佇列寫入 aria2.session 防止斷電遺失（0 = 僅退出時保存，0–3600），需重啟後端"
+
+msgid "Power action triggered when all active downloads finish (60s delay before shutdown)"
+msgstr "全部任務下載完成時自動執行電源動作（關機前預留 60 秒可取消）"
+
+msgid "Pre-fill downloadable URLs from your clipboard when opening New Task"
+msgstr "開啟「新建任務」時若輸入框為空，自動貼上剪貼簿中的下載連結"
+
+msgid "Pre-select local file deletion inside the Delete Task confirmation dialog"
+msgstr "開啟刪除確認視窗時預設勾選「同時刪除本地檔案」"
+
+msgid "Reduces disk writes (e.g. 16M, 32M, 0 = off). Takes effect after restart."
+msgstr "減少硬碟頻繁寫入並保護 SSD（例如 16M、32M，0 = 停用），修改後需重啟後端"
+
+msgid "Replace an existing file when re-downloading with the same name"
+msgstr "重新下載同名檔案時直接覆蓋原本的檔案"
+
+msgid "Resume interrupted downloads"
+msgstr "斷點續傳"
+
+msgid "Retry attempts on transient errors (0 = unlimited, 0–99)"
+msgstr "連線異常或暫時失敗時的自動重試次數（0 = 無限重試，0–99）"
+
+msgid "Retry wait interval (seconds)"
+msgstr "重試等待間隔（秒）"
+
+msgid "Save Magnet metadata as .torrent"
+msgstr "保存磁力為 .torrent 檔"
+
+msgid "Scheduled shutdown cancelled"
+msgstr "已取消排程關機"
+
+msgid "Session auto-save interval (seconds)"
+msgstr "Session 自動保存間隔（秒）"
+
+msgid "Shutdown"
+msgstr "關機"
+
+msgid "Sleep"
+msgstr "休眠"
+
+msgid "Spoof a browser UA when servers block default aria2 requests"
+msgstr "偽裝成瀏覽器 User-Agent，避免網站或網盤封鎖預設 aria2 請求"
+
+msgid "Stop seeding after N minutes (0 = stop immediately, 0–10080)"
+msgstr "下載完成後做種滿指定分鐘即停止（0 = 完成即停，0–10080）"
+
+msgid "System shutdown is scheduled in 60 seconds."
+msgstr "系統已排程於 60 秒後關機。"
+
+msgid "TCP port or range for incoming BT connections (e.g. 6881-6999). Takes effect after restart."
+msgstr "BT 傳入連線使用的 TCP 埠或範圍（如 6881-6999），修改後需重啟後端"
+
+msgid "Time to wait before timing out an unresponsive connection (1–600)"
+msgstr "等待伺服器回應的逾時秒數（1–600）"
+
+msgid "Use none for SSDs; falloc or prealloc reduces fragmentation on HDDs"
+msgstr "SSD 建議選 none 立即開始；傳統硬碟可選 falloc 或 prealloc 減少碎片"
+
+msgid "Verbosity of aria2 diagnostic logging"
+msgstr "調整 aria2 日誌輸出的詳細程度"
+
+msgid "Verify file integrity after download"
+msgstr "下載後驗證檔案完整性"
+
+msgid "aria2 default"
+msgstr "使用 aria2 預設值"

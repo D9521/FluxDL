@@ -1,147 +1,56 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, SyncStatus, ConfErrorKind } from "../theme.slint";
+import { CategoryNavItem } from "settings/common.slint";
+import { DownloadsSection, SpeedLimitsSection } from "settings/downloads_speed.slint";
+import { NetworkSection, BitTorrentSection } from "settings/network_bt.slint";
 import {
-    FluxButton,
-    FluxIconButton,
-    ButtonVariant,
-    FluxTextField,
-    FluxNumberStepper,
-    FluxSegmented2,
-    FluxSegmented3,
-    FluxSwitch,
-} from "../components/controls.slint";
-
-component SectionHeader inherits Text {
-    color: Theme.text-2;
-    font-size: Theme.fs-xs;
-    font-weight: 600;
-}
-
-component CategoryNavItem inherits Rectangle {
-    in property <string> label;
-    in property <bool> active: false;
-    in property <bool> has-dot: false;
-    in property <color> dot-color: Theme.warning;
-    callback clicked();
-
-    height: 32px;
-    border-radius: Theme.radius-sm;
-    background: active ? Theme.accent-soft
-        : touch.pressed ? Theme.surface-pressed
-        : touch.has-hover ? Theme.surface-hover
-        : transparent;
-    animate background { duration: Theme.anim; }
-
-    if active: Rectangle {
-        x: 0px;
-        y: (parent.height - self.height) / 2;
-        width: 3px;
-        height: 16px;
-        border-radius: 2px;
-        background: Theme.accent;
-    }
-
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 10px;
-        spacing: 8px;
-
-        Text {
-            horizontal-stretch: 1;
-            text: label;
-            color: active ? Theme.accent : (touch.has-hover ? Theme.text : Theme.text-2);
-            font-size: Theme.fs-sm;
-            font-weight: active ? 600 : 500;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-
-        if has-dot: VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 7px;
-                height: 7px;
-                border-radius: 4px;
-                background: dot-color;
-            }
-        }
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component SettingsCard inherits Rectangle {
-    border-radius: Theme.radius-md;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: Theme.surface;
-
-    VerticalLayout {
-        @children
-    }
-}
-
-component CardDivider inherits Rectangle {
-    height: 1px;
-    background: Theme.border;
-}
-
-component SettingRow inherits Rectangle {
-    in property <string> label;
-    in property <string> hint: "";
-
-    min-height: 58px;
-    background: transparent;
-
-    HorizontalLayout {
-        padding-left: Theme.sp-4;
-        padding-right: Theme.sp-4;
-        padding-top: 12px;
-        padding-bottom: 12px;
-        spacing: Theme.sp-4;
-
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 3px;
-
-            Text {
-                text: label;
-                color: Theme.text;
-                font-size: Theme.fs-md;
-                font-weight: 500;
-            }
-
-            if hint != "": Text {
-                text: hint;
-                color: Theme.text-2;
-                font-size: Theme.fs-xs;
-                wrap: word-wrap;
-            }
-        }
-
-        VerticalLayout {
-            alignment: center;
-            @children
-        }
-    }
-}
+    RpcSection,
+    BehaviorSection,
+    AppearanceSection,
+    AdvancedSection,
+} from "settings/rpc_behavior_advanced.slint";
 
 export component SettingsPage inherits Rectangle {
-    // Whitelist settings (8 aria2 keys)
+    // Downloads settings
     in-out property <string> setting-dir: "";
     in-out property <int> setting-max-concurrent: 5;
     in-out property <int> setting-max-conn-per-server: 16;
     in-out property <int> setting-split: 16;
+    in-out property <bool> setting-continue: true;
+    in-out property <bool> setting-auto-rename: true;
+    in-out property <bool> setting-allow-overwrite: false;
+    in-out property <int> setting-file-alloc-index: 0;
+    in-out property <string> setting-disk-cache: "16M";
+    in-out property <bool> setting-check-integrity: false;
+
+    // Speed limit settings
     in-out property <string> setting-down-limit: "0";
     in-out property <string> setting-up-limit: "0";
-    in-out property <string> setting-proxy: "";
-    in-out property <string> setting-seed-ratio: "1.0";
+    in-out property <string> setting-task-down-limit: "0";
+    in-out property <string> setting-task-up-limit: "0";
+    in-out property <string> setting-lowest-speed: "0";
 
-    // Aria2 RPC settings (4 aria2 keys; require backend restart)
+    // Network & connection settings
+    in-out property <string> setting-proxy: "";
+    in-out property <string> setting-no-proxy: "";
+    in-out property <string> setting-user-agent: "";
+    in-out property <int> setting-timeout: 60;
+    in-out property <int> setting-max-tries: 5;
+    in-out property <int> setting-retry-wait: 5;
+
+    // BitTorrent settings
+    in-out property <string> setting-seed-ratio: "1.0";
+    in-out property <int> setting-seed-time: 0;
+    in-out property <bool> setting-enable-dht: true;
+    in-out property <bool> setting-enable-pex: true;
+    in-out property <bool> setting-enable-lpd: false;
+    in-out property <int> setting-bt-max-peers: 55;
+    in-out property <string> setting-listen-port: "6881-6999";
+    in-out property <bool> setting-bt-save-metadata: false;
+    in-out property <bool> setting-bt-force-encryption: false;
+    in-out property <string> setting-bt-tracker: "";
+
+    // Aria2 RPC settings
     in-out property <string> setting-rpc-port: "6800";
     in-out property <string> setting-rpc-secret: "";
     in-out property <bool> setting-rpc-allow-origin: false;
@@ -149,11 +58,16 @@ export component SettingsPage inherits Rectangle {
     in property <string> active-rpc-endpoint: "";
 
     // UI & desktop behavior preferences
-    in-out property <int> theme-index: 0; // 0=system, 1=light, 2=dark
-    in-out property <int> lang-index: 0;  // 0=zh_TW, 1=en
+    in-out property <int> theme-index: 0;
+    in-out property <int> lang-index: 0;
     in-out property <bool> pref-close-to-tray: true;
     in-out property <bool> pref-autostart: false;
     in-out property <bool> pref-notify-complete: true;
+    in-out property <bool> pref-clipboard-prefill: true;
+    in-out property <bool> pref-watch-clipboard: false;
+    in-out property <bool> pref-default-delete-files: false;
+    in-out property <int> pref-after-all-done: 0;
+    in property <bool> shutdown-pending: false;
 
     // Sync & advanced state
     in property <string> conf-path: "";
@@ -163,6 +77,8 @@ export component SettingsPage inherits Rectangle {
     in property <int> conf-error-line: 0;
     in property <ConfErrorKind> conf-error-kind: ConfErrorKind.none;
     in property <string> conf-error-key: "";
+    in-out property <int> setting-save-session-interval: 30;
+    in-out property <int> setting-log-level-index: 3;
 
     // Validation & callbacks
     pure callback validate-setting(string, string) -> bool;
@@ -173,25 +89,33 @@ export component SettingsPage inherits Rectangle {
     callback set-close-to-tray(bool);
     callback set-autostart(bool);
     callback set-notify-complete(bool);
+    callback set-clipboard-prefill(bool);
+    callback set-watch-clipboard(bool);
+    callback set-default-delete-files(bool);
+    callback set-after-all-done(int);
+    callback cancel-shutdown();
     callback set-theme-mode(int);
     callback set-language(int);
     callback open-conf();
+    callback open-conf-dir();
     callback pick-conf-path();
     callback reset-conf-path();
     callback reload-conf();
     callback restart-backend();
-
-    property <bool> down-limit-invalid: false;
-    property <bool> up-limit-invalid: false;
-    property <bool> proxy-invalid: false;
-    property <bool> seed-ratio-invalid: false;
-    property <bool> rpc-port-invalid: false;
 
     // Settings category sidebar navigation & scroll-spy state
     property <int> active-section: 0;
     property <length> last-jump-content-y: 0px;
     property <bool> has-jumped: false;
     property <length> max-scroll: Math.max(0px, settings-scroll.content-height - settings-scroll.visible-height);
+
+    public function clear-validation-errors() {
+        sec-downloads.clear-validation-errors();
+        sec-speed.clear-validation-errors();
+        sec-network.clear-validation-errors();
+        sec-bt.clear-validation-errors();
+        sec-rpc.clear-validation-errors();
+    }
 
     function jump-to-section(idx: int, section-y: length) {
         root.active-section = idx;
@@ -206,16 +130,18 @@ export component SettingsPage inherits Rectangle {
         }
         root.has-jumped = false;
         if root.max-scroll > 0px && -settings-scroll.content-y >= root.max-scroll - 4px {
-            root.active-section = 6;
+            root.active-section = 7;
             return;
         }
         if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-advanced.y {
-            root.active-section = 6;
+            root.active-section = 7;
         } else if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-appearance.y {
-            root.active-section = 5;
+            root.active-section = 6;
         } else if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-behavior.y {
-            root.active-section = 4;
+            root.active-section = 5;
         } else if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-rpc.y {
+            root.active-section = 4;
+        } else if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-bt.y {
             root.active-section = 3;
         } else if -settings-scroll.content-y + Theme.sp-5 + 16px >= sec-network.y {
             root.active-section = 2;
@@ -226,59 +152,6 @@ export component SettingsPage inherits Rectangle {
         }
     }
 
-    public function clear-validation-errors() {
-        down-limit-invalid = false;
-        up-limit-invalid = false;
-        proxy-invalid = false;
-        seed-ratio-invalid = false;
-        rpc-port-invalid = false;
-    }
-
-    timer-concurrent := Timer {
-        interval: 300ms;
-        running: false;
-        triggered => {
-            self.running = false;
-            root.apply-setting("max-concurrent-downloads", root.setting-max-concurrent);
-        }
-    }
-
-    timer-conn := Timer {
-        interval: 300ms;
-        running: false;
-        triggered => {
-            self.running = false;
-            root.apply-setting("max-connection-per-server", root.setting-max-conn-per-server);
-        }
-    }
-
-    timer-split := Timer {
-        interval: 300ms;
-        running: false;
-        triggered => {
-            self.running = false;
-            root.apply-setting("split", root.setting-split);
-        }
-    }
-
-    property <color> badge-fg: sync-status == SyncStatus.synced ? Theme.success
-        : sync-status == SyncStatus.saving ? Theme.text-2
-        : sync-status == SyncStatus.conf-error ? Theme.danger
-        : Theme.warning;
-
-    property <color> badge-bg: sync-status == SyncStatus.synced ? Theme.success-soft
-        : sync-status == SyncStatus.saving ? Theme.surface-hover
-        : sync-status == SyncStatus.conf-error ? Theme.danger-soft
-        : Theme.warning-soft;
-
-    property <string> badge-text: sync-status == SyncStatus.synced ? @tr("✓ Synced")
-        : sync-status == SyncStatus.saving ? @tr("Saving…")
-        : sync-status == SyncStatus.restart-required ? @tr("⚠ Restart required ({0})", restart-keys)
-        : sync-status == SyncStatus.backend-pending ? @tr("⚠ Saved, backend offline")
-        : (conf-error-kind == ConfErrorKind.bad-value
-            ? @tr("✕ Line {0}: invalid {1}", conf-error-line, conf-error-key)
-            : @tr("✕ Line {0}: syntax error", conf-error-line));
-
     background: Theme.bg;
 
     HorizontalLayout {
@@ -287,7 +160,6 @@ export component SettingsPage inherits Rectangle {
             width: 164px;
             background: Theme.bg;
 
-            // Right 1px divider
             Rectangle {
                 x: parent.width - 1px;
                 width: 1px;
@@ -327,39 +199,47 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 CategoryNavItem {
-                    label: @tr("Network & BT");
+                    label: @tr("Network & Connection");
                     active: root.active-section == 2;
                     clicked => { root.jump-to-section(2, sec-network.y); }
                 }
 
                 CategoryNavItem {
-                    label: @tr("Aria2 RPC");
+                    label: @tr("BitTorrent");
                     active: root.active-section == 3;
+                    clicked => { root.jump-to-section(3, sec-bt.y); }
+                }
+
+                CategoryNavItem {
+                    label: @tr("Aria2 RPC");
+                    active: root.active-section == 4;
                     has-dot: root.sync-status == SyncStatus.restart-required;
                     dot-color: Theme.warning;
-                    clicked => { root.jump-to-section(3, sec-rpc.y); }
+                    clicked => { root.jump-to-section(4, sec-rpc.y); }
                 }
 
                 CategoryNavItem {
                     label: @tr("Behavior");
-                    active: root.active-section == 4;
-                    clicked => { root.jump-to-section(4, sec-behavior.y); }
+                    active: root.active-section == 5;
+                    has-dot: root.shutdown-pending;
+                    dot-color: Theme.danger;
+                    clicked => { root.jump-to-section(5, sec-behavior.y); }
                 }
 
                 CategoryNavItem {
                     label: @tr("Appearance");
-                    active: root.active-section == 5;
-                    clicked => { root.jump-to-section(5, sec-appearance.y); }
+                    active: root.active-section == 6;
+                    clicked => { root.jump-to-section(6, sec-appearance.y); }
                 }
 
                 CategoryNavItem {
                     label: @tr("Advanced");
-                    active: root.active-section == 6;
+                    active: root.active-section == 7;
                     has-dot: root.sync-status == SyncStatus.conf-error
                         || root.sync-status == SyncStatus.restart-required
                         || root.sync-status == SyncStatus.backend-pending;
                     dot-color: root.sync-status == SyncStatus.conf-error ? Theme.danger : Theme.warning;
-                    clicked => { root.jump-to-section(6, sec-advanced.y); }
+                    clicked => { root.jump-to-section(7, sec-advanced.y); }
                 }
             }
         }
@@ -376,595 +256,123 @@ export component SettingsPage inherits Rectangle {
                 spacing: Theme.sp-5;
 
                 Text {
-                    text: @tr("Only essential options are shown here. For advanced parameters, edit aria2.conf directly — changes sync automatically.");
+                    text: @tr("Changes here sync losslessly with aria2.conf. For extra power-user flags, edit aria2.conf directly — changes sync automatically.");
                     color: Theme.text-2;
                     font-size: Theme.fs-sm;
                     wrap: word-wrap;
                 }
 
-                // Downloads section
-                sec-downloads := VerticalLayout {
-                    spacing: Theme.sp-2;
-                    SectionHeader { text: @tr("DOWNLOADS"); }
-
-                SettingsCard {
-                    SettingRow {
-                        label: @tr("Download folder");
-                        hint: setting-dir;
-
-                        FluxButton {
-                            text: @tr("Choose…");
-                            icon: @image-url("../icons/folder.svg");
-                            has-icon: true;
-                            variant: ButtonVariant.secondary;
-                            compact: true;
-                            clicked => { root.pick-download-dir(); }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    SettingRow {
-                        label: @tr("Max concurrent downloads");
-                        hint: @tr("Number of tasks downloading at the same time (1–64)");
-
-                        FluxNumberStepper {
-                            value <=> root.setting-max-concurrent;
-                            minimum: 1;
-                            maximum: 64;
-                            changed-value(_) => {
-                                timer-concurrent.running = false;
-                                timer-concurrent.running = true;
-                            }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    SettingRow {
-                        label: @tr("Connections per server");
-                        hint: @tr("Max parallel connections to a single server (1–16)");
-
-                        FluxNumberStepper {
-                            value <=> root.setting-max-conn-per-server;
-                            minimum: 1;
-                            maximum: 16;
-                            changed-value(_) => {
-                                timer-conn.running = false;
-                                timer-conn.running = true;
-                            }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    SettingRow {
-                        label: @tr("Segments per task");
-                        hint: @tr("Number of segments to split a download into (1–64)");
-
-                        FluxNumberStepper {
-                            value <=> root.setting-split;
-                            minimum: 1;
-                            maximum: 64;
-                            changed-value(_) => {
-                                timer-split.running = false;
-                                timer-split.running = true;
-                            }
-                        }
-                    }
+                sec-downloads := DownloadsSection {
+                    setting-dir <=> root.setting-dir;
+                    setting-max-concurrent <=> root.setting-max-concurrent;
+                    setting-max-conn-per-server <=> root.setting-max-conn-per-server;
+                    setting-split <=> root.setting-split;
+                    setting-continue <=> root.setting-continue;
+                    setting-auto-rename <=> root.setting-auto-rename;
+                    setting-allow-overwrite <=> root.setting-allow-overwrite;
+                    setting-file-alloc-index <=> root.setting-file-alloc-index;
+                    setting-disk-cache <=> root.setting-disk-cache;
+                    setting-check-integrity <=> root.setting-check-integrity;
+                    validate-setting(k, v) => { root.validate-setting(k, v) }
+                    pick-download-dir => { root.pick-download-dir(); }
+                    apply-setting(k, v) => { root.apply-setting(k, v); }
                 }
-            }
 
-            // Speed limits section
-            sec-speed := VerticalLayout {
-                spacing: Theme.sp-2;
-                SectionHeader { text: @tr("SPEED LIMITS"); }
-
-                SettingsCard {
-                    SettingRow {
-                        label: @tr("Global download limit");
-                        hint: down-limit-invalid
-                            ? @tr("Invalid format. Use 0 or a number with K/M (e.g. 500K, 2M).")
-                            : @tr("0 = unlimited (e.g. 500K, 2M)");
-
-                        FluxTextField {
-                            width: 168px;
-                            text <=> root.setting-down-limit;
-                            placeholder: "0";
-                            invalid: down-limit-invalid;
-                            edited(v) => {
-                                root.down-limit-invalid = !root.validate-setting("max-overall-download-limit", v);
-                            }
-                            accepted(v) => {
-                                if root.validate-setting("max-overall-download-limit", v) {
-                                    root.down-limit-invalid = false;
-                                    root.apply-setting("max-overall-download-limit", v);
-                                } else {
-                                    root.down-limit-invalid = true;
-                                }
-                            }
-                            focus-lost(v) => {
-                                if root.validate-setting("max-overall-download-limit", v) {
-                                    root.down-limit-invalid = false;
-                                    root.apply-setting("max-overall-download-limit", v);
-                                } else {
-                                    root.down-limit-invalid = true;
-                                }
-                            }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    SettingRow {
-                        label: @tr("Global upload limit");
-                        hint: up-limit-invalid
-                            ? @tr("Invalid format. Use 0 or a number with K/M (e.g. 500K, 2M).")
-                            : @tr("0 = unlimited (e.g. 200K, 1M)");
-
-                        FluxTextField {
-                            width: 168px;
-                            text <=> root.setting-up-limit;
-                            placeholder: "0";
-                            invalid: up-limit-invalid;
-                            edited(v) => {
-                                root.up-limit-invalid = !root.validate-setting("max-overall-upload-limit", v);
-                            }
-                            accepted(v) => {
-                                if root.validate-setting("max-overall-upload-limit", v) {
-                                    root.up-limit-invalid = false;
-                                    root.apply-setting("max-overall-upload-limit", v);
-                                } else {
-                                    root.up-limit-invalid = true;
-                                }
-                            }
-                            focus-lost(v) => {
-                                if root.validate-setting("max-overall-upload-limit", v) {
-                                    root.up-limit-invalid = false;
-                                    root.apply-setting("max-overall-upload-limit", v);
-                                } else {
-                                    root.up-limit-invalid = true;
-                                }
-                            }
-                        }
-                    }
+                sec-speed := SpeedLimitsSection {
+                    setting-down-limit <=> root.setting-down-limit;
+                    setting-up-limit <=> root.setting-up-limit;
+                    setting-task-down-limit <=> root.setting-task-down-limit;
+                    setting-task-up-limit <=> root.setting-task-up-limit;
+                    setting-lowest-speed <=> root.setting-lowest-speed;
+                    validate-setting(k, v) => { root.validate-setting(k, v) }
+                    apply-setting(k, v) => { root.apply-setting(k, v); }
                 }
-            }
 
-            // Network & BitTorrent section
-            sec-network := VerticalLayout {
-                spacing: Theme.sp-2;
-                SectionHeader { text: @tr("NETWORK & BITTORRENT"); }
-
-                SettingsCard {
-                    SettingRow {
-                        label: @tr("Proxy server");
-                        hint: proxy-invalid
-                            ? @tr("Invalid proxy address. Example: http://127.0.0.1:7890")
-                            : @tr("Leave empty to disable proxy");
-
-                        FluxTextField {
-                            width: 216px;
-                            text <=> root.setting-proxy;
-                            placeholder: "http://127.0.0.1:7890";
-                            invalid: proxy-invalid;
-                            edited(v) => {
-                                root.proxy-invalid = !root.validate-setting("all-proxy", v);
-                            }
-                            accepted(v) => {
-                                if root.validate-setting("all-proxy", v) {
-                                    root.proxy-invalid = false;
-                                    root.apply-setting("all-proxy", v);
-                                } else {
-                                    root.proxy-invalid = true;
-                                }
-                            }
-                            focus-lost(v) => {
-                                if root.validate-setting("all-proxy", v) {
-                                    root.proxy-invalid = false;
-                                    root.apply-setting("all-proxy", v);
-                                } else {
-                                    root.proxy-invalid = true;
-                                }
-                            }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    SettingRow {
-                        label: @tr("Seed ratio");
-                        hint: seed-ratio-invalid
-                            ? @tr("Enter a non-negative number (e.g. 1.0 or 0).")
-                            : @tr("0 = stop seeding immediately after download completes");
-
-                        FluxTextField {
-                            width: 120px;
-                            text <=> root.setting-seed-ratio;
-                            placeholder: "1.0";
-                            invalid: seed-ratio-invalid;
-                            edited(v) => {
-                                root.seed-ratio-invalid = !root.validate-setting("seed-ratio", v);
-                            }
-                            accepted(v) => {
-                                if root.validate-setting("seed-ratio", v) {
-                                    root.seed-ratio-invalid = false;
-                                    root.apply-setting("seed-ratio", v);
-                                } else {
-                                    root.seed-ratio-invalid = true;
-                                }
-                            }
-                            focus-lost(v) => {
-                                if root.validate-setting("seed-ratio", v) {
-                                    root.seed-ratio-invalid = false;
-                                    root.apply-setting("seed-ratio", v);
-                                } else {
-                                    root.seed-ratio-invalid = true;
-                                }
-                            }
-                        }
-                    }
+                sec-network := NetworkSection {
+                    setting-proxy <=> root.setting-proxy;
+                    setting-no-proxy <=> root.setting-no-proxy;
+                    setting-user-agent <=> root.setting-user-agent;
+                    setting-timeout <=> root.setting-timeout;
+                    setting-max-tries <=> root.setting-max-tries;
+                    setting-retry-wait <=> root.setting-retry-wait;
+                    validate-setting(k, v) => { root.validate-setting(k, v) }
+                    apply-setting(k, v) => { root.apply-setting(k, v); }
                 }
-            }
 
-            // Aria2 RPC section
-            sec-rpc := VerticalLayout {
-                spacing: Theme.sp-2;
-                SectionHeader { text: @tr("ARIA2 RPC"); }
-
-                SettingsCard {
-                    if active-rpc-endpoint != "": SettingRow {
-                        label: @tr("Active RPC endpoint");
-                        hint: @tr("Use this URL in browser extensions or external web UIs");
-
-                        HorizontalLayout {
-                            spacing: Theme.sp-2;
-
-                            FluxTextField {
-                                width: 216px;
-                                text: active-rpc-endpoint;
-                                read-only: true;
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                FluxIconButton {
-                                    icon: @image-url("../icons/copy.svg");
-                                    clicked => { root.copy-text(root.active-rpc-endpoint); }
-                                }
-                            }
-                        }
-                    }
-
-                    if active-rpc-endpoint != "": CardDivider {}
-
-                    SettingRow {
-                        label: @tr("RPC listen port");
-                        hint: rpc-port-invalid
-                            ? @tr("Enter a valid port number (1–65535).")
-                            : @tr("Port 1–65535 (default 6800). Takes effect after restart.");
-
-                        FluxTextField {
-                            width: 120px;
-                            text <=> root.setting-rpc-port;
-                            placeholder: "6800";
-                            invalid: rpc-port-invalid;
-                            edited(v) => {
-                                root.rpc-port-invalid = !root.validate-setting("rpc-listen-port", v);
-                            }
-                            accepted(v) => {
-                                if root.validate-setting("rpc-listen-port", v) {
-                                    root.rpc-port-invalid = false;
-                                    root.apply-setting("rpc-listen-port", v);
-                                } else {
-                                    root.rpc-port-invalid = true;
-                                }
-                            }
-                            focus-lost(v) => {
-                                if root.validate-setting("rpc-listen-port", v) {
-                                    root.rpc-port-invalid = false;
-                                    root.apply-setting("rpc-listen-port", v);
-                                } else {
-                                    root.rpc-port-invalid = true;
-                                }
-                            }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    SettingRow {
-                        label: @tr("RPC secret token");
-                        hint: @tr("Leave empty to auto-generate a random secret on each launch");
-
-                        HorizontalLayout {
-                            spacing: Theme.sp-2;
-
-                            FluxTextField {
-                                width: 172px;
-                                text <=> root.setting-rpc-secret;
-                                placeholder: @tr("Auto-generated");
-                                accepted(v) => {
-                                    root.apply-setting("rpc-secret", v);
-                                }
-                                focus-lost(v) => {
-                                    root.apply-setting("rpc-secret", v);
-                                }
-                            }
-
-                            if root.setting-rpc-secret != "": VerticalLayout {
-                                alignment: center;
-                                FluxIconButton {
-                                    icon: @image-url("../icons/copy.svg");
-                                    clicked => { root.copy-text(root.setting-rpc-secret); }
-                                }
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                FluxButton {
-                                    text: @tr("Generate");
-                                    variant: ButtonVariant.secondary;
-                                    compact: true;
-                                    clicked => { root.generate-rpc-secret(); }
-                                }
-                            }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    SettingRow {
-                        label: @tr("Allow all origins (CORS)");
-                        hint: @tr("Allow browser extensions and external web UIs to connect");
-
-                        FluxSwitch {
-                            checked <=> root.setting-rpc-allow-origin;
-                            toggled(on) => {
-                                root.apply-setting("rpc-allow-origin-all", on ? "true" : "false");
-                            }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    SettingRow {
-                        label: @tr("Listen on all network interfaces");
-                        hint: @tr("Allow RPC connections from other devices on your network; set a secret first");
-
-                        FluxSwitch {
-                            checked <=> root.setting-rpc-listen-all;
-                            toggled(on) => {
-                                root.apply-setting("rpc-listen-all", on ? "true" : "false");
-                            }
-                        }
-                    }
-
-                    if sync-status == SyncStatus.restart-required: CardDivider {}
-
-                    if sync-status == SyncStatus.restart-required: Rectangle {
-                        background: Theme.warning-soft;
-                        border-bottom-left-radius: Theme.radius-md;
-                        border-bottom-right-radius: Theme.radius-md;
-
-                        HorizontalLayout {
-                            padding-left: Theme.sp-4;
-                            padding-right: Theme.sp-4;
-                            padding-top: 10px;
-                            padding-bottom: 10px;
-                            spacing: Theme.sp-3;
-
-                            Text {
-                                horizontal-stretch: 1;
-                                text: @tr("RPC or startup settings changed. Restart backend to apply.");
-                                color: Theme.warning;
-                                font-size: Theme.fs-xs;
-                                font-weight: 500;
-                                vertical-alignment: center;
-                                wrap: word-wrap;
-                            }
-
-                            VerticalLayout {
-                                alignment: center;
-                                FluxButton {
-                                    text: @tr("Restart Backend");
-                                    icon: @image-url("../icons/refresh.svg");
-                                    has-icon: true;
-                                    variant: ButtonVariant.primary;
-                                    compact: true;
-                                    clicked => { root.restart-backend(); }
-                                }
-                            }
-                        }
-                    }
+                sec-bt := BitTorrentSection {
+                    setting-seed-ratio <=> root.setting-seed-ratio;
+                    setting-seed-time <=> root.setting-seed-time;
+                    setting-enable-dht <=> root.setting-enable-dht;
+                    setting-enable-pex <=> root.setting-enable-pex;
+                    setting-enable-lpd <=> root.setting-enable-lpd;
+                    setting-bt-max-peers <=> root.setting-bt-max-peers;
+                    setting-listen-port <=> root.setting-listen-port;
+                    setting-bt-save-metadata <=> root.setting-bt-save-metadata;
+                    setting-bt-force-encryption <=> root.setting-bt-force-encryption;
+                    setting-bt-tracker <=> root.setting-bt-tracker;
+                    validate-setting(k, v) => { root.validate-setting(k, v) }
+                    apply-setting(k, v) => { root.apply-setting(k, v); }
                 }
-            }
 
-            // Behavior section
-            sec-behavior := VerticalLayout {
-                spacing: Theme.sp-2;
-                SectionHeader { text: @tr("BEHAVIOR"); }
-
-                SettingsCard {
-                    SettingRow {
-                        label: @tr("Minimize to system tray on close");
-                        hint: @tr("Keep running in the background when closing the window; quit from the tray menu");
-
-                        FluxSwitch {
-                            checked <=> root.pref-close-to-tray;
-                            toggled(on) => { root.set-close-to-tray(on); }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    SettingRow {
-                        label: @tr("Launch at system startup");
-                        hint: @tr("Start minimized in the system tray when signing in to Windows");
-
-                        FluxSwitch {
-                            checked <=> root.pref-autostart;
-                            toggled(on) => { root.set-autostart(on); }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    SettingRow {
-                        label: @tr("Notify when downloads finish");
-                        hint: @tr("Show a system notification when a download completes or fails");
-
-                        FluxSwitch {
-                            checked <=> root.pref-notify-complete;
-                            toggled(on) => { root.set-notify-complete(on); }
-                        }
-                    }
+                sec-rpc := RpcSection {
+                    setting-rpc-port <=> root.setting-rpc-port;
+                    setting-rpc-secret <=> root.setting-rpc-secret;
+                    setting-rpc-allow-origin <=> root.setting-rpc-allow-origin;
+                    setting-rpc-listen-all <=> root.setting-rpc-listen-all;
+                    active-rpc-endpoint: root.active-rpc-endpoint;
+                    sync-status: root.sync-status;
+                    validate-setting(k, v) => { root.validate-setting(k, v) }
+                    apply-setting(k, v) => { root.apply-setting(k, v); }
+                    generate-rpc-secret => { root.generate-rpc-secret(); }
+                    copy-text(s) => { root.copy-text(s); }
+                    restart-backend => { root.restart-backend(); }
                 }
-            }
 
-            // Appearance section
-            sec-appearance := VerticalLayout {
-                spacing: Theme.sp-2;
-                SectionHeader { text: @tr("APPEARANCE"); }
-
-                SettingsCard {
-                    SettingRow {
-                        label: @tr("Theme");
-
-                        FluxSegmented3 {
-                            width: 228px;
-                            option-0: @tr("System");
-                            option-1: @tr("Light");
-                            option-2: @tr("Dark");
-                            current <=> root.theme-index;
-                            selected(idx) => { root.set-theme-mode(idx); }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    SettingRow {
-                        label: @tr("Language");
-
-                        FluxSegmented2 {
-                            width: 200px;
-                            option-0: "繁體中文";
-                            option-1: "English";
-                            current <=> root.lang-index;
-                            selected(idx) => { root.set-language(idx); }
-                        }
-                    }
+                sec-behavior := BehaviorSection {
+                    pref-close-to-tray <=> root.pref-close-to-tray;
+                    pref-autostart <=> root.pref-autostart;
+                    pref-notify-complete <=> root.pref-notify-complete;
+                    pref-clipboard-prefill <=> root.pref-clipboard-prefill;
+                    pref-watch-clipboard <=> root.pref-watch-clipboard;
+                    pref-default-delete-files <=> root.pref-default-delete-files;
+                    pref-after-all-done <=> root.pref-after-all-done;
+                    shutdown-pending: root.shutdown-pending;
+                    set-close-to-tray(on) => { root.set-close-to-tray(on); }
+                    set-autostart(on) => { root.set-autostart(on); }
+                    set-notify-complete(on) => { root.set-notify-complete(on); }
+                    set-clipboard-prefill(on) => { root.set-clipboard-prefill(on); }
+                    set-watch-clipboard(on) => { root.set-watch-clipboard(on); }
+                    set-default-delete-files(on) => { root.set-default-delete-files(on); }
+                    set-after-all-done(idx) => { root.set-after-all-done(idx); }
+                    cancel-shutdown => { root.cancel-shutdown(); }
                 }
-            }
 
-            // Advanced / aria2.conf sync section
-            sec-advanced := VerticalLayout {
-                spacing: Theme.sp-2;
-                SectionHeader { text: @tr("ADVANCED CONFIGURATION"); }
+                sec-appearance := AppearanceSection {
+                    theme-index <=> root.theme-index;
+                    lang-index <=> root.lang-index;
+                    set-theme-mode(idx) => { root.set-theme-mode(idx); }
+                    set-language(idx) => { root.set-language(idx); }
+                }
 
-                SettingsCard {
-                    SettingRow {
-                        label: @tr("Configuration sync status");
-
-                        Rectangle {
-                            height: 24px;
-                            border-radius: 12px;
-                            background: badge-bg;
-
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-
-                                Text {
-                                    text: badge-text;
-                                    color: badge-fg;
-                                    font-size: Theme.fs-xs;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                    }
-
-                    CardDivider {}
-
-                    VerticalLayout {
-                        padding: Theme.sp-4;
-                        spacing: Theme.sp-3;
-
-                        VerticalLayout {
-                            spacing: 6px;
-                            Text {
-                                text: @tr("Configuration file path");
-                                color: Theme.text-2;
-                                font-size: Theme.fs-xs;
-                            }
-
-                            HorizontalLayout {
-                                spacing: Theme.sp-2;
-
-                                FluxTextField {
-                                    horizontal-stretch: 1;
-                                    text: conf-path;
-                                    read-only: true;
-                                }
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    FluxButton {
-                                        text: @tr("Change…");
-                                        variant: ButtonVariant.secondary;
-                                        compact: true;
-                                        clicked => { root.pick-conf-path(); }
-                                    }
-                                }
-
-                                if conf-is-custom: VerticalLayout {
-                                    alignment: center;
-                                    FluxButton {
-                                        text: @tr("Reset");
-                                        variant: ButtonVariant.secondary;
-                                        compact: true;
-                                        clicked => { root.reset-conf-path(); }
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: Theme.sp-2;
-                            alignment: start;
-
-                            FluxButton {
-                                text: @tr("Open aria2.conf");
-                                icon: @image-url("../icons/file-open.svg");
-                                has-icon: true;
-                                variant: ButtonVariant.primary;
-                                clicked => { root.open-conf(); }
-                            }
-
-                            FluxButton {
-                                text: @tr("Reload Config");
-                                icon: @image-url("../icons/refresh.svg");
-                                has-icon: true;
-                                variant: ButtonVariant.secondary;
-                                clicked => { root.reload-conf(); }
-                            }
-
-                            FluxButton {
-                                text: @tr("Restart Backend");
-                                icon: @image-url("../icons/refresh.svg");
-                                has-icon: true;
-                                variant: sync-status == SyncStatus.restart-required
-                                    ? ButtonVariant.primary
-                                    : ButtonVariant.secondary;
-                                clicked => { root.restart-backend(); }
-                            }
-                        }
-                    }
+                sec-advanced := AdvancedSection {
+                    conf-path: root.conf-path;
+                    conf-is-custom: root.conf-is-custom;
+                    sync-status: root.sync-status;
+                    restart-keys: root.restart-keys;
+                    conf-error-line: root.conf-error-line;
+                    conf-error-kind: root.conf-error-kind;
+                    conf-error-key: root.conf-error-key;
+                    setting-save-session-interval <=> root.setting-save-session-interval;
+                    setting-log-level-index <=> root.setting-log-level-index;
+                    apply-setting(k, v) => { root.apply-setting(k, v); }
+                    open-conf => { root.open-conf(); }
+                    open-conf-dir => { root.open-conf-dir(); }
+                    pick-conf-path => { root.pick-conf-path(); }
+                    reset-conf-path => { root.reset-conf-path(); }
+                    reload-conf => { root.reload-conf(); }
+                    restart-backend => { root.restart-backend(); }
                 }
             }
         }
-    }
     }
 }

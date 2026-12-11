@@ -8,10 +8,14 @@ pub enum ValueKind {
     Path,
     Int { min: u32, max: u32 },
     Speed,
+    ByteSize,
     Ratio,
     Proxy,
     Secret,
+    Text,
     Bool,
+    Enum(&'static [&'static str]),
+    PortRange,
 }
 
 /// Metadata describing a setting surfaced in the FluxDL settings UI.
@@ -30,9 +34,12 @@ pub enum ValueError {
     InvalidInt,
     OutOfRange { min: u32, max: u32 },
     InvalidSpeed,
+    InvalidByteSize,
     InvalidRatio,
     InvalidProxy,
     InvalidBool,
+    InvalidEnum,
+    InvalidPortRange,
 }
 
 impl fmt::Display for ValueError {
@@ -45,17 +52,27 @@ impl fmt::Display for ValueError {
                 write!(f, "integer value must be within {min}..={max}")
             }
             ValueError::InvalidSpeed => f.write_str("invalid speed format"),
+            ValueError::InvalidByteSize => f.write_str("invalid byte size format"),
             ValueError::InvalidRatio => f.write_str("invalid ratio value"),
             ValueError::InvalidProxy => f.write_str("invalid HTTP/HTTPS proxy address"),
             ValueError::InvalidBool => f.write_str("expected 'true' or 'false'"),
+            ValueError::InvalidEnum => f.write_str("value is not an allowed option"),
+            ValueError::InvalidPortRange => f.write_str("invalid port or port range"),
         }
     }
 }
 
 impl std::error::Error for ValueError {}
 
-/// Whitelist of the 12 settings managed directly in the FluxDL settings page.
+/// Allowed values for aria2 `file-allocation`.
+pub const FILE_ALLOCATION_VALUES: &[&str] = &["none", "trunc", "prealloc", "falloc"];
+
+/// Allowed values for aria2 `log-level`.
+pub const LOG_LEVEL_VALUES: &[&str] = &["debug", "info", "notice", "warn", "error"];
+
+/// Whitelist of aria2 settings managed directly in the FluxDL settings page.
 pub const UI_SETTINGS: &[SettingSpec] = &[
+    // Downloads
     SettingSpec {
         key: "dir",
         kind: ValueKind::Path,
@@ -77,6 +94,37 @@ pub const UI_SETTINGS: &[SettingSpec] = &[
         aria2_default: Some("5"),
     },
     SettingSpec {
+        key: "continue",
+        kind: ValueKind::Bool,
+        aria2_default: Some("true"),
+    },
+    SettingSpec {
+        key: "auto-file-renaming",
+        kind: ValueKind::Bool,
+        aria2_default: Some("true"),
+    },
+    SettingSpec {
+        key: "allow-overwrite",
+        kind: ValueKind::Bool,
+        aria2_default: Some("false"),
+    },
+    SettingSpec {
+        key: "file-allocation",
+        kind: ValueKind::Enum(FILE_ALLOCATION_VALUES),
+        aria2_default: Some("none"),
+    },
+    SettingSpec {
+        key: "disk-cache",
+        kind: ValueKind::ByteSize,
+        aria2_default: Some("16M"),
+    },
+    SettingSpec {
+        key: "check-integrity",
+        kind: ValueKind::Bool,
+        aria2_default: Some("false"),
+    },
+    // Speed limits
+    SettingSpec {
         key: "max-overall-download-limit",
         kind: ValueKind::Speed,
         aria2_default: Some("0"),
@@ -87,15 +135,103 @@ pub const UI_SETTINGS: &[SettingSpec] = &[
         aria2_default: Some("0"),
     },
     SettingSpec {
+        key: "max-download-limit",
+        kind: ValueKind::Speed,
+        aria2_default: Some("0"),
+    },
+    SettingSpec {
+        key: "max-upload-limit",
+        kind: ValueKind::Speed,
+        aria2_default: Some("0"),
+    },
+    SettingSpec {
+        key: "lowest-speed-limit",
+        kind: ValueKind::Speed,
+        aria2_default: Some("0"),
+    },
+    // Network & connection
+    SettingSpec {
         key: "all-proxy",
         kind: ValueKind::Proxy,
         aria2_default: Some(""),
     },
     SettingSpec {
+        key: "no-proxy",
+        kind: ValueKind::Text,
+        aria2_default: Some(""),
+    },
+    SettingSpec {
+        key: "user-agent",
+        kind: ValueKind::Text,
+        aria2_default: Some(""),
+    },
+    SettingSpec {
+        key: "timeout",
+        kind: ValueKind::Int { min: 1, max: 600 },
+        aria2_default: Some("60"),
+    },
+    SettingSpec {
+        key: "max-tries",
+        kind: ValueKind::Int { min: 0, max: 99 },
+        aria2_default: Some("5"),
+    },
+    SettingSpec {
+        key: "retry-wait",
+        kind: ValueKind::Int { min: 0, max: 600 },
+        aria2_default: Some("5"),
+    },
+    // BitTorrent
+    SettingSpec {
         key: "seed-ratio",
         kind: ValueKind::Ratio,
         aria2_default: Some("1.0"),
     },
+    SettingSpec {
+        key: "seed-time",
+        kind: ValueKind::Int { min: 0, max: 10080 },
+        aria2_default: Some("0"),
+    },
+    SettingSpec {
+        key: "enable-dht",
+        kind: ValueKind::Bool,
+        aria2_default: Some("true"),
+    },
+    SettingSpec {
+        key: "enable-peer-exchange",
+        kind: ValueKind::Bool,
+        aria2_default: Some("true"),
+    },
+    SettingSpec {
+        key: "bt-enable-lpd",
+        kind: ValueKind::Bool,
+        aria2_default: Some("false"),
+    },
+    SettingSpec {
+        key: "bt-max-peers",
+        kind: ValueKind::Int { min: 0, max: 500 },
+        aria2_default: Some("55"),
+    },
+    SettingSpec {
+        key: "listen-port",
+        kind: ValueKind::PortRange,
+        aria2_default: Some("6881-6999"),
+    },
+    SettingSpec {
+        key: "bt-save-metadata",
+        kind: ValueKind::Bool,
+        aria2_default: Some("false"),
+    },
+    SettingSpec {
+        key: "bt-force-encryption",
+        kind: ValueKind::Bool,
+        aria2_default: Some("false"),
+    },
+    SettingSpec {
+        key: "bt-tracker",
+        kind: ValueKind::Text,
+        aria2_default: Some(""),
+    },
+    // Aria2 RPC
     SettingSpec {
         key: "rpc-listen-port",
         kind: ValueKind::Int { min: 1, max: 65535 },
@@ -115,6 +251,17 @@ pub const UI_SETTINGS: &[SettingSpec] = &[
         key: "rpc-listen-all",
         kind: ValueKind::Bool,
         aria2_default: Some("false"),
+    },
+    // Advanced
+    SettingSpec {
+        key: "save-session-interval",
+        kind: ValueKind::Int { min: 0, max: 3600 },
+        aria2_default: Some("30"),
+    },
+    SettingSpec {
+        key: "log-level",
+        kind: ValueKind::Enum(LOG_LEVEL_VALUES),
+        aria2_default: Some("warn"),
     },
 ];
 
@@ -145,6 +292,13 @@ pub fn validate(kind: &ValueKind, v: &str) -> Result<(), ValueError> {
                 Err(ValueError::InvalidSpeed)
             }
         }
+        ValueKind::ByteSize => {
+            if is_valid_byte_size(v) {
+                Ok(())
+            } else {
+                Err(ValueError::InvalidByteSize)
+            }
+        }
         ValueKind::Ratio => {
             if is_valid_ratio(v) {
                 Ok(())
@@ -159,12 +313,26 @@ pub fn validate(kind: &ValueKind, v: &str) -> Result<(), ValueError> {
                 Err(ValueError::InvalidProxy)
             }
         }
-        ValueKind::Secret => Ok(()),
+        ValueKind::Secret | ValueKind::Text => Ok(()),
         ValueKind::Bool => {
             if matches!(v, "true" | "false") {
                 Ok(())
             } else {
                 Err(ValueError::InvalidBool)
+            }
+        }
+        ValueKind::Enum(allowed) => {
+            if allowed.contains(&v) {
+                Ok(())
+            } else {
+                Err(ValueError::InvalidEnum)
+            }
+        }
+        ValueKind::PortRange => {
+            if is_valid_port_range(v) {
+                Ok(())
+            } else {
+                Err(ValueError::InvalidPortRange)
             }
         }
     }
@@ -189,6 +357,45 @@ fn is_valid_speed(v: &str) -> bool {
         _ => v,
     };
     is_unsigned_decimal(core)
+}
+
+fn is_valid_byte_size(v: &str) -> bool {
+    let core = match v.as_bytes().last() {
+        Some(b'K' | b'k' | b'M' | b'm') => &v[..v.len() - 1],
+        _ => v,
+    };
+    !core.is_empty() && core.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_valid_port_range(v: &str) -> bool {
+    if v.is_empty() {
+        return false;
+    }
+    for segment in v.split(',') {
+        let seg = segment.trim();
+        if seg.is_empty() {
+            return false;
+        }
+        if let Some((start_s, end_s)) = seg.split_once('-') {
+            let Ok(start) = start_s.parse::<u16>() else {
+                return false;
+            };
+            let Ok(end) = end_s.parse::<u16>() else {
+                return false;
+            };
+            if start == 0 || end == 0 || start > end {
+                return false;
+            }
+        } else {
+            let Ok(port) = seg.parse::<u16>() else {
+                return false;
+            };
+            if port == 0 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn is_valid_ratio(v: &str) -> bool {
@@ -416,27 +623,23 @@ mod tests {
 
     #[test]
     fn ui_settings_whitelist_has_expected_entries_and_hot_reload_flags() {
-        assert_eq!(UI_SETTINGS.len(), 12);
-        let keys: Vec<&str> = UI_SETTINGS.iter().map(|s| s.key).collect();
-        assert_eq!(
-            keys,
-            vec![
-                "dir",
-                "max-concurrent-downloads",
-                "max-connection-per-server",
-                "split",
-                "max-overall-download-limit",
-                "max-overall-upload-limit",
-                "all-proxy",
-                "seed-ratio",
-                "rpc-listen-port",
-                "rpc-secret",
-                "rpc-allow-origin-all",
-                "rpc-listen-all",
-            ]
+        assert_eq!(UI_SETTINGS.len(), 37);
+        assert!(
+            find_ui_setting("min-split-size").is_none(),
+            "min-split-size is intentionally excluded"
         );
+        let restart_keys = [
+            "disk-cache",
+            "enable-dht",
+            "listen-port",
+            "rpc-listen-port",
+            "rpc-secret",
+            "rpc-allow-origin-all",
+            "rpc-listen-all",
+            "save-session-interval",
+        ];
         for spec in UI_SETTINGS {
-            if spec.key.starts_with("rpc-") {
+            if restart_keys.contains(&spec.key) {
                 assert!(
                     !is_hot_reloadable(spec.key),
                     "{} should require backend restart",
@@ -462,6 +665,31 @@ mod tests {
         assert_eq!(
             validate(&ValueKind::Secret, "bad\nsecret"),
             Err(ValueError::InvalidControlChar)
+        );
+        assert_eq!(validate(&ValueKind::ByteSize, "0"), Ok(()));
+        assert_eq!(validate(&ValueKind::ByteSize, "32M"), Ok(()));
+        assert_eq!(validate(&ValueKind::ByteSize, "512k"), Ok(()));
+        assert_eq!(
+            validate(&ValueKind::ByteSize, "1.5M"),
+            Err(ValueError::InvalidByteSize)
+        );
+        assert_eq!(
+            validate(&ValueKind::Enum(FILE_ALLOCATION_VALUES), "falloc"),
+            Ok(())
+        );
+        assert_eq!(
+            validate(&ValueKind::Enum(FILE_ALLOCATION_VALUES), "invalid"),
+            Err(ValueError::InvalidEnum)
+        );
+        assert_eq!(validate(&ValueKind::PortRange, "6881-6999"), Ok(()));
+        assert_eq!(validate(&ValueKind::PortRange, "6881,6900-6910"), Ok(()));
+        assert_eq!(
+            validate(&ValueKind::PortRange, "7000-6000"),
+            Err(ValueError::InvalidPortRange)
+        );
+        assert_eq!(
+            validate(&ValueKind::PortRange, "0-100"),
+            Err(ValueError::InvalidPortRange)
         );
     }
 

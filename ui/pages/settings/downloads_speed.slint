@@ -1,0 +1,436 @@
+import { Theme } from "../../theme.slint";
+import {
+    FluxButton,
+    ButtonVariant,
+    FluxTextField,
+    FluxNumberStepper,
+    FluxSwitch,
+    FluxSegmented,
+} from "../../components/controls.slint";
+import { SectionHeader, SettingsCard, CardDivider, SettingRow } from "common.slint";
+
+export component DownloadsSection inherits VerticalLayout {
+    in-out property <string> setting-dir: "";
+    in-out property <int> setting-max-concurrent: 5;
+    in-out property <int> setting-max-conn-per-server: 16;
+    in-out property <int> setting-split: 16;
+    in-out property <bool> setting-continue: true;
+    in-out property <bool> setting-auto-rename: true;
+    in-out property <bool> setting-allow-overwrite: false;
+    in-out property <int> setting-file-alloc-index: 0; // 0=none, 1=trunc, 2=prealloc, 3=falloc
+    in-out property <string> setting-disk-cache: "16M";
+    in-out property <bool> setting-check-integrity: false;
+
+    pure callback validate-setting(string, string) -> bool;
+    callback pick-download-dir();
+    callback apply-setting(string, string);
+
+    property <bool> disk-cache-invalid: false;
+
+    public function clear-validation-errors() {
+        disk-cache-invalid = false;
+    }
+
+    timer-concurrent := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-setting("max-concurrent-downloads", root.setting-max-concurrent);
+        }
+    }
+
+    timer-conn := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-setting("max-connection-per-server", root.setting-max-conn-per-server);
+        }
+    }
+
+    timer-split := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-setting("split", root.setting-split);
+        }
+    }
+
+    spacing: Theme.sp-2;
+    SectionHeader { text: @tr("DOWNLOADS"); }
+
+    SettingsCard {
+        SettingRow {
+            label: @tr("Download folder");
+            hint: setting-dir;
+
+            FluxButton {
+                text: @tr("Choose…");
+                icon: @image-url("../../icons/folder.svg");
+                has-icon: true;
+                variant: ButtonVariant.secondary;
+                compact: true;
+                clicked => { root.pick-download-dir(); }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Max concurrent downloads");
+            hint: @tr("Number of tasks downloading at the same time (1–64)");
+
+            FluxNumberStepper {
+                value <=> root.setting-max-concurrent;
+                minimum: 1;
+                maximum: 64;
+                changed-value(_) => {
+                    timer-concurrent.running = false;
+                    timer-concurrent.running = true;
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Connections per server");
+            hint: @tr("Max parallel connections to a single server (1–16)");
+
+            FluxNumberStepper {
+                value <=> root.setting-max-conn-per-server;
+                minimum: 1;
+                maximum: 16;
+                changed-value(_) => {
+                    timer-conn.running = false;
+                    timer-conn.running = true;
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Segments per task");
+            hint: @tr("Number of segments to split a download into (1–64)");
+
+            FluxNumberStepper {
+                value <=> root.setting-split;
+                minimum: 1;
+                maximum: 64;
+                changed-value(_) => {
+                    timer-split.running = false;
+                    timer-split.running = true;
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Resume interrupted downloads");
+            hint: @tr("Automatically continue partially downloaded files when possible");
+
+            FluxSwitch {
+                checked <=> root.setting-continue;
+                toggled(on) => { root.apply-setting("continue", on ? "true" : "false"); }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Auto-rename duplicate files");
+            hint: @tr("Append a suffix (.1, .2) when a file with the same name already exists");
+
+            FluxSwitch {
+                checked <=> root.setting-auto-rename;
+                toggled(on) => { root.apply-setting("auto-file-renaming", on ? "true" : "false"); }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Allow overwriting existing files");
+            hint: @tr("Replace an existing file when re-downloading with the same name");
+
+            FluxSwitch {
+                checked <=> root.setting-allow-overwrite;
+                toggled(on) => { root.apply-setting("allow-overwrite", on ? "true" : "false"); }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("File pre-allocation");
+            hint: @tr("Use none for SSDs; falloc or prealloc reduces fragmentation on HDDs");
+
+            FluxSegmented {
+                width: 248px;
+                options: ["none", "trunc", "prealloc", "falloc"];
+                current <=> root.setting-file-alloc-index;
+                selected(idx) => {
+                    root.apply-setting("file-allocation",
+                        idx == 1 ? "trunc"
+                        : idx == 2 ? "prealloc"
+                        : idx == 3 ? "falloc"
+                        : "none");
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Disk cache size");
+            hint: disk-cache-invalid
+                ? @tr("Invalid format. Use 0 or an integer with K/M (e.g. 16M, 32M).")
+                : @tr("Reduces disk writes (e.g. 16M, 32M, 0 = off). Takes effect after restart.");
+
+            FluxTextField {
+                width: 140px;
+                text <=> root.setting-disk-cache;
+                placeholder: "32M";
+                invalid: disk-cache-invalid;
+                edited(v) => {
+                    root.disk-cache-invalid = !root.validate-setting("disk-cache", v);
+                }
+                accepted(v) => {
+                    if root.validate-setting("disk-cache", v) {
+                        root.disk-cache-invalid = false;
+                        root.apply-setting("disk-cache", v);
+                    } else {
+                        root.disk-cache-invalid = true;
+                    }
+                }
+                focus-lost(v) => {
+                    if root.validate-setting("disk-cache", v) {
+                        root.disk-cache-invalid = false;
+                        root.apply-setting("disk-cache", v);
+                    } else {
+                        root.disk-cache-invalid = true;
+                    }
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Verify file integrity after download");
+            hint: @tr("Check piece hashes for BitTorrent and checksum-verified downloads");
+
+            FluxSwitch {
+                checked <=> root.setting-check-integrity;
+                toggled(on) => { root.apply-setting("check-integrity", on ? "true" : "false"); }
+            }
+        }
+    }
+}
+
+export component SpeedLimitsSection inherits VerticalLayout {
+    in-out property <string> setting-down-limit: "0";
+    in-out property <string> setting-up-limit: "0";
+    in-out property <string> setting-task-down-limit: "0";
+    in-out property <string> setting-task-up-limit: "0";
+    in-out property <string> setting-lowest-speed: "0";
+
+    pure callback validate-setting(string, string) -> bool;
+    callback apply-setting(string, string);
+
+    property <bool> down-limit-invalid: false;
+    property <bool> up-limit-invalid: false;
+    property <bool> task-down-invalid: false;
+    property <bool> task-up-invalid: false;
+    property <bool> lowest-speed-invalid: false;
+
+    public function clear-validation-errors() {
+        down-limit-invalid = false;
+        up-limit-invalid = false;
+        task-down-invalid = false;
+        task-up-invalid = false;
+        lowest-speed-invalid = false;
+    }
+
+    spacing: Theme.sp-2;
+    SectionHeader { text: @tr("SPEED LIMITS"); }
+
+    SettingsCard {
+        SettingRow {
+            label: @tr("Global download limit");
+            hint: down-limit-invalid
+                ? @tr("Invalid format. Use 0 or a number with K/M (e.g. 500K, 2M).")
+                : @tr("0 = unlimited (e.g. 500K, 2M)");
+
+            FluxTextField {
+                width: 156px;
+                text <=> root.setting-down-limit;
+                placeholder: "0";
+                invalid: down-limit-invalid;
+                edited(v) => {
+                    root.down-limit-invalid = !root.validate-setting("max-overall-download-limit", v);
+                }
+                accepted(v) => {
+                    if root.validate-setting("max-overall-download-limit", v) {
+                        root.down-limit-invalid = false;
+                        root.apply-setting("max-overall-download-limit", v);
+                    } else {
+                        root.down-limit-invalid = true;
+                    }
+                }
+                focus-lost(v) => {
+                    if root.validate-setting("max-overall-download-limit", v) {
+                        root.down-limit-invalid = false;
+                        root.apply-setting("max-overall-download-limit", v);
+                    } else {
+                        root.down-limit-invalid = true;
+                    }
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Global upload limit");
+            hint: up-limit-invalid
+                ? @tr("Invalid format. Use 0 or a number with K/M (e.g. 500K, 2M).")
+                : @tr("0 = unlimited (e.g. 200K, 1M)");
+
+            FluxTextField {
+                width: 156px;
+                text <=> root.setting-up-limit;
+                placeholder: "0";
+                invalid: up-limit-invalid;
+                edited(v) => {
+                    root.up-limit-invalid = !root.validate-setting("max-overall-upload-limit", v);
+                }
+                accepted(v) => {
+                    if root.validate-setting("max-overall-upload-limit", v) {
+                        root.up-limit-invalid = false;
+                        root.apply-setting("max-overall-upload-limit", v);
+                    } else {
+                        root.up-limit-invalid = true;
+                    }
+                }
+                focus-lost(v) => {
+                    if root.validate-setting("max-overall-upload-limit", v) {
+                        root.up-limit-invalid = false;
+                        root.apply-setting("max-overall-upload-limit", v);
+                    } else {
+                        root.up-limit-invalid = true;
+                    }
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Per-task download limit");
+            hint: task-down-invalid
+                ? @tr("Invalid format. Use 0 or a number with K/M (e.g. 500K, 2M).")
+                : @tr("Max download speed for a single task (0 = unlimited)");
+
+            FluxTextField {
+                width: 156px;
+                text <=> root.setting-task-down-limit;
+                placeholder: "0";
+                invalid: task-down-invalid;
+                edited(v) => {
+                    root.task-down-invalid = !root.validate-setting("max-download-limit", v);
+                }
+                accepted(v) => {
+                    if root.validate-setting("max-download-limit", v) {
+                        root.task-down-invalid = false;
+                        root.apply-setting("max-download-limit", v);
+                    } else {
+                        root.task-down-invalid = true;
+                    }
+                }
+                focus-lost(v) => {
+                    if root.validate-setting("max-download-limit", v) {
+                        root.task-down-invalid = false;
+                        root.apply-setting("max-download-limit", v);
+                    } else {
+                        root.task-down-invalid = true;
+                    }
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Per-task upload limit");
+            hint: task-up-invalid
+                ? @tr("Invalid format. Use 0 or a number with K/M (e.g. 500K, 2M).")
+                : @tr("Max upload speed for a single BT task (0 = unlimited)");
+
+            FluxTextField {
+                width: 156px;
+                text <=> root.setting-task-up-limit;
+                placeholder: "0";
+                invalid: task-up-invalid;
+                edited(v) => {
+                    root.task-up-invalid = !root.validate-setting("max-upload-limit", v);
+                }
+                accepted(v) => {
+                    if root.validate-setting("max-upload-limit", v) {
+                        root.task-up-invalid = false;
+                        root.apply-setting("max-upload-limit", v);
+                    } else {
+                        root.task-up-invalid = true;
+                    }
+                }
+                focus-lost(v) => {
+                    if root.validate-setting("max-upload-limit", v) {
+                        root.task-up-invalid = false;
+                        root.apply-setting("max-upload-limit", v);
+                    } else {
+                        root.task-up-invalid = true;
+                    }
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Lowest speed limit");
+            hint: lowest-speed-invalid
+                ? @tr("Invalid format. Use 0 or a number with K/M (e.g. 500K, 2M).")
+                : @tr("Close slow connections below this threshold (0 = disabled, e.g. 50K)");
+
+            FluxTextField {
+                width: 156px;
+                text <=> root.setting-lowest-speed;
+                placeholder: "0";
+                invalid: lowest-speed-invalid;
+                edited(v) => {
+                    root.lowest-speed-invalid = !root.validate-setting("lowest-speed-limit", v);
+                }
+                accepted(v) => {
+                    if root.validate-setting("lowest-speed-limit", v) {
+                        root.lowest-speed-invalid = false;
+                        root.apply-setting("lowest-speed-limit", v);
+                    } else {
+                        root.lowest-speed-invalid = true;
+                    }
+                }
+                focus-lost(v) => {
+                    if root.validate-setting("lowest-speed-limit", v) {
+                        root.lowest-speed-invalid = false;
+                        root.apply-setting("lowest-speed-limit", v);
+                    } else {
+                        root.lowest-speed-invalid = true;
+                    }
+                }
+            }
+        }
+    }
+}

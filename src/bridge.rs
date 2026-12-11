@@ -10,8 +10,10 @@ use fluxdl::app::event::{
     BackendState, ConfErrorKind as AppConfErrorKind, Notice, SyncState, TaskKind as AppTaskKind,
     TaskState as AppTaskState, TaskView, UiEvent, UiSink,
 };
-use fluxdl::app::prefs::{Lang, ThemeMode, UiPrefs};
-use fluxdl::config_sync::schema::{find_ui_setting, validate};
+use fluxdl::app::prefs::{AfterAllDone, Lang, ThemeMode, UiPrefs};
+use fluxdl::config_sync::schema::{
+    FILE_ALLOCATION_VALUES, LOG_LEVEL_VALUES, find_ui_setting, validate,
+};
 use fluxdl::platform;
 use fluxdl::process_manager::generate_secret;
 use fluxdl::view::diff::{DiffPlan, plan};
@@ -29,6 +31,7 @@ pub struct SharedUiState {
     pub prefs: UiPrefs,
     pub active_conf_path: PathBuf,
     pub search_query: String,
+    pub last_seen_clipboard: Option<String>,
     pub raw_downloading: Vec<TaskView>,
     pub raw_completed: Vec<TaskView>,
     pub shown_downloading: Vec<TaskView>,
@@ -37,10 +40,16 @@ pub struct SharedUiState {
 
 impl SharedUiState {
     pub fn new(initial_prefs: UiPrefs, initial_conf: PathBuf) -> Self {
+        let initial_clip = if initial_prefs.watch_clipboard {
+            platform::read_clipboard_text()
+        } else {
+            None
+        };
         Self {
             prefs: initial_prefs,
             active_conf_path: initial_conf,
             search_query: String::new(),
+            last_seen_clipboard: initial_clip,
             raw_downloading: Vec::new(),
             raw_completed: Vec::new(),
             shown_downloading: Vec::new(),
@@ -231,6 +240,46 @@ impl UiSink for SlintUiSink {
                     tray.notify(title, &name, !succeeded);
                 }
             }
+            UiEvent::AllTasksCompleted => {
+                let action = {
+                    let guard = self
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.prefs.after_all_done
+                };
+                match action {
+                    AfterAllDone::None => {}
+                    AfterAllDone::Sleep => {
+                        let weak = self.weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = weak.upgrade() {
+                                win.invoke_show_toast(
+                                    NoticeKind::SleepTriggered,
+                                    SharedString::new(),
+                                    0,
+                                );
+                            }
+                            let _ = platform::suspend_system();
+                        });
+                    }
+                    AfterAllDone::Shutdown => {
+                        if platform::schedule_shutdown(60).is_ok() {
+                            let weak = self.weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = weak.upgrade() {
+                                    win.set_shutdown_pending(true);
+                                    win.invoke_show_toast(
+                                        NoticeKind::ShutdownScheduled,
+                                        SharedString::new(),
+                                        0,
+                                    );
+                                }
+                            });
+                        }
+                    }
+                }
+            }
             UiEvent::Sync(state) => {
                 let weak = self.weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -323,6 +372,27 @@ impl UiSink for SlintUiSink {
                                 0,
                             );
                         }
+                        Notice::SleepTriggered => {
+                            win.invoke_show_toast(
+                                NoticeKind::SleepTriggered,
+                                SharedString::new(),
+                                0,
+                            );
+                        }
+                        Notice::ShutdownScheduled => {
+                            win.invoke_show_toast(
+                                NoticeKind::ShutdownScheduled,
+                                SharedString::new(),
+                                0,
+                            );
+                        }
+                        Notice::ShutdownCancelled => {
+                            win.invoke_show_toast(
+                                NoticeKind::ShutdownCancelled,
+                                SharedString::new(),
+                                0,
+                            );
+                        }
                     }
                 });
             }
@@ -358,6 +428,10 @@ pub fn wire_window(
         window.set_conf_is_custom(guard.prefs.conf_path.is_some());
         window.set_pref_close_to_tray(guard.prefs.close_to_tray);
         window.set_pref_notify_complete(guard.prefs.notify_on_complete);
+        window.set_pref_clipboard_prefill(guard.prefs.clipboard_prefill);
+        window.set_pref_watch_clipboard(guard.prefs.watch_clipboard);
+        window.set_pref_default_delete_files(guard.prefs.default_delete_files);
+        window.set_pref_after_all_done(guard.prefs.after_all_done.to_index());
     }
     window.set_pref_autostart(platform::is_autostart_enabled());
 
@@ -367,10 +441,19 @@ pub fn wire_window(
             .is_some_and(|spec| validate(&spec.kind, val.as_str().trim()).is_ok())
     });
 
-    // Auto-fill clipboard URL/Magnet when opening New Task dialog if input is currently empty.
+    // Auto-fill clipboard URL/Magnet when opening New Task dialog if enabled and input is empty.
     {
         let weak = window.as_weak();
+        let state = Arc::clone(&shared);
         window.on_prepare_new_task(move || {
+            let enabled = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .prefs
+                .clipboard_prefill;
+            if !enabled {
+                return;
+            }
             let Some(win) = weak.upgrade() else {
                 return;
             };
@@ -572,13 +655,19 @@ pub fn wire_window(
     // Copy text to clipboard (RPC endpoint, RPC secret, task link).
     {
         let weak = window.as_weak();
+        let state = Arc::clone(&shared);
         window.on_copy_text(move |text| {
             let s = text.as_str().trim();
-            if !s.is_empty()
-                && platform::copy_to_clipboard(s)
-                && let Some(win) = weak.upgrade()
-            {
-                win.invoke_show_toast(NoticeKind::Copied, SharedString::new(), 0);
+            if !s.is_empty() && platform::copy_to_clipboard(s) {
+                {
+                    let mut g = state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    g.last_seen_clipboard = Some(s.to_string());
+                }
+                if let Some(win) = weak.upgrade() {
+                    win.invoke_show_toast(NoticeKind::Copied, SharedString::new(), 0);
+                }
             }
         });
     }
@@ -609,11 +698,24 @@ pub fn wire_window(
         let tx = cmd_tx.clone();
         window.on_apply_setting(move |key, val| {
             let k = key.to_string();
-            let trimmed = val.as_str().trim();
-            let value = if (k == "all-proxy" || k == "rpc-secret") && trimmed.is_empty() {
+            let normalized = if k == "bt-tracker" {
+                val.as_str()
+                    .split([',', '\n', '\r', ';'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            } else {
+                val.as_str().trim().to_string()
+            };
+            let is_optional_text = matches!(
+                k.as_str(),
+                "all-proxy" | "rpc-secret" | "no-proxy" | "user-agent" | "bt-tracker"
+            );
+            let value = if is_optional_text && normalized.is_empty() {
                 None
             } else {
-                Some(trimmed.to_string())
+                Some(normalized)
             };
             let _ = tx.send(Command::ApplySetting { key: k, value });
         });
@@ -671,6 +773,79 @@ pub fn wire_window(
             let _ = tx.send(Command::SavePrefs(updated));
         });
     }
+    {
+        let tx = cmd_tx.clone();
+        let state = Arc::clone(&shared);
+        window.on_set_clipboard_prefill(move |enabled| {
+            let updated = {
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.prefs.clipboard_prefill = enabled;
+                g.prefs.clone()
+            };
+            let _ = tx.send(Command::SavePrefs(updated));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let state = Arc::clone(&shared);
+        window.on_set_watch_clipboard(move |enabled| {
+            let current_clip = if enabled {
+                platform::read_clipboard_text()
+            } else {
+                None
+            };
+            let updated = {
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.prefs.watch_clipboard = enabled;
+                // Snapshot current clipboard when enabling so stale links do not pop up immediately.
+                g.last_seen_clipboard = current_clip;
+                g.prefs.clone()
+            };
+            let _ = tx.send(Command::SavePrefs(updated));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let state = Arc::clone(&shared);
+        window.on_set_default_delete_files(move |enabled| {
+            let updated = {
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.prefs.default_delete_files = enabled;
+                g.prefs.clone()
+            };
+            let _ = tx.send(Command::SavePrefs(updated));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let state = Arc::clone(&shared);
+        window.on_set_after_all_done(move |idx| {
+            let updated = {
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.prefs.after_all_done = AfterAllDone::from_index(idx);
+                g.prefs.clone()
+            };
+            let _ = tx.send(Command::SavePrefs(updated));
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_cancel_shutdown(move || {
+            let _ = platform::cancel_scheduled_shutdown();
+            if let Some(win) = weak.upgrade() {
+                win.set_shutdown_pending(false);
+                win.invoke_show_toast(NoticeKind::ShutdownCancelled, SharedString::new(), 0);
+            }
+        });
+    }
 
     // Theme & language preferences.
     {
@@ -715,7 +890,7 @@ pub fn wire_window(
         });
     }
 
-    // Advanced config actions (open, switch custom path, reset path, reload, restart).
+    // Advanced config actions (open, open folder, switch custom path, reset path, reload, restart).
     {
         let state = Arc::clone(&shared);
         window.on_open_conf(move || {
@@ -726,6 +901,18 @@ pub fn wire_window(
                 g.active_conf_path.clone()
             };
             let _ = platform::open_in_editor(&path);
+        });
+    }
+    {
+        let state = Arc::clone(&shared);
+        window.on_open_conf_dir(move || {
+            let path = {
+                let g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.active_conf_path.clone()
+            };
+            let _ = platform::reveal_in_folder(&path);
         });
     }
     {
@@ -869,17 +1056,90 @@ fn apply_settings_to_window(win: &MainWindow, values: &BTreeMap<&'static str, St
     if let Some(v) = values.get("split").and_then(|s| s.parse().ok()) {
         win.set_setting_split(v);
     }
+    if let Some(v) = values.get("continue") {
+        win.set_setting_continue(v == "true");
+    }
+    if let Some(v) = values.get("auto-file-renaming") {
+        win.set_setting_auto_rename(v == "true");
+    }
+    if let Some(v) = values.get("allow-overwrite") {
+        win.set_setting_allow_overwrite(v == "true");
+    }
+    if let Some(v) = values.get("file-allocation") {
+        let idx = FILE_ALLOCATION_VALUES
+            .iter()
+            .position(|&opt| opt == v.as_str())
+            .unwrap_or(0) as i32;
+        win.set_setting_file_alloc_index(idx);
+    }
+    if let Some(v) = values.get("disk-cache") {
+        win.set_setting_disk_cache(SharedString::from(v.as_str()));
+    }
+    if let Some(v) = values.get("check-integrity") {
+        win.set_setting_check_integrity(v == "true");
+    }
     if let Some(v) = values.get("max-overall-download-limit") {
         win.set_setting_down_limit(SharedString::from(v.as_str()));
     }
     if let Some(v) = values.get("max-overall-upload-limit") {
         win.set_setting_up_limit(SharedString::from(v.as_str()));
     }
+    if let Some(v) = values.get("max-download-limit") {
+        win.set_setting_task_down_limit(SharedString::from(v.as_str()));
+    }
+    if let Some(v) = values.get("max-upload-limit") {
+        win.set_setting_task_up_limit(SharedString::from(v.as_str()));
+    }
+    if let Some(v) = values.get("lowest-speed-limit") {
+        win.set_setting_lowest_speed(SharedString::from(v.as_str()));
+    }
     if let Some(v) = values.get("all-proxy") {
         win.set_setting_proxy(SharedString::from(v.as_str()));
     }
+    if let Some(v) = values.get("no-proxy") {
+        win.set_setting_no_proxy(SharedString::from(v.as_str()));
+    }
+    if let Some(v) = values.get("user-agent") {
+        win.set_setting_user_agent(SharedString::from(v.as_str()));
+    }
+    if let Some(v) = values.get("timeout").and_then(|s| s.parse().ok()) {
+        win.set_setting_timeout(v);
+    }
+    if let Some(v) = values.get("max-tries").and_then(|s| s.parse().ok()) {
+        win.set_setting_max_tries(v);
+    }
+    if let Some(v) = values.get("retry-wait").and_then(|s| s.parse().ok()) {
+        win.set_setting_retry_wait(v);
+    }
     if let Some(v) = values.get("seed-ratio") {
         win.set_setting_seed_ratio(SharedString::from(v.as_str()));
+    }
+    if let Some(v) = values.get("seed-time").and_then(|s| s.parse().ok()) {
+        win.set_setting_seed_time(v);
+    }
+    if let Some(v) = values.get("enable-dht") {
+        win.set_setting_enable_dht(v == "true");
+    }
+    if let Some(v) = values.get("enable-peer-exchange") {
+        win.set_setting_enable_pex(v == "true");
+    }
+    if let Some(v) = values.get("bt-enable-lpd") {
+        win.set_setting_enable_lpd(v == "true");
+    }
+    if let Some(v) = values.get("bt-max-peers").and_then(|s| s.parse().ok()) {
+        win.set_setting_bt_max_peers(v);
+    }
+    if let Some(v) = values.get("listen-port") {
+        win.set_setting_listen_port(SharedString::from(v.as_str()));
+    }
+    if let Some(v) = values.get("bt-save-metadata") {
+        win.set_setting_bt_save_metadata(v == "true");
+    }
+    if let Some(v) = values.get("bt-force-encryption") {
+        win.set_setting_bt_force_encryption(v == "true");
+    }
+    if let Some(v) = values.get("bt-tracker") {
+        win.set_setting_bt_tracker(SharedString::from(v.as_str()));
     }
     if let Some(v) = values.get("rpc-listen-port") {
         win.set_setting_rpc_port(SharedString::from(v.as_str()));
@@ -892,6 +1152,19 @@ fn apply_settings_to_window(win: &MainWindow, values: &BTreeMap<&'static str, St
     }
     if let Some(v) = values.get("rpc-listen-all") {
         win.set_setting_rpc_listen_all(v == "true");
+    }
+    if let Some(v) = values
+        .get("save-session-interval")
+        .and_then(|s| s.parse().ok())
+    {
+        win.set_setting_save_session_interval(v);
+    }
+    if let Some(v) = values.get("log-level") {
+        let idx = LOG_LEVEL_VALUES
+            .iter()
+            .position(|&opt| opt == v.as_str())
+            .unwrap_or(3) as i32;
+        win.set_setting_log_level_index(idx);
     }
     win.invoke_reset_settings_validation();
 }

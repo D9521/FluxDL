@@ -20,12 +20,15 @@ use fluxdl::app::command::Command;
 use fluxdl::app::controller::{ControllerConfig, run as run_controller};
 use fluxdl::app::prefs::{Lang, ThemeMode, load_prefs};
 use fluxdl::config_sync::template::resolve_data_dir;
-use slint::{CloseRequestResponse, ComponentHandle, LogicalSize, Timer, TimerMode, WindowSize};
+use fluxdl::platform;
+use slint::{
+    CloseRequestResponse, ComponentHandle, LogicalSize, SharedString, Timer, TimerMode, WindowSize,
+};
 use tokio::sync::mpsc;
 
 use bridge::{SharedUiState, SlintUiSink, apply_bundled_language, wire_window};
 use tray::{SystemTray, TrayAction};
-use ui_gen::{MainWindow, Theme};
+use ui_gen::{BackendStatus, MainWindow, Theme};
 
 fn main() {
     if let Err(err) = run_app() {
@@ -204,6 +207,51 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 rt.block_on(run_controller(controller_cfg, cmd_rx, sink));
             }
         })?;
+
+    // Background clipboard monitor: when enabled, newly copied download links open New Task automatically.
+    let clipboard_timer = Timer::default();
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(&shared_state);
+        clipboard_timer.start(TimerMode::Repeated, Duration::from_millis(900), move || {
+            let watch_enabled = state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .prefs
+                .watch_clipboard;
+            if !watch_enabled {
+                return;
+            }
+            let Some(clip) = platform::read_clipboard_text() else {
+                return;
+            };
+            let changed = {
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if g.last_seen_clipboard.as_deref() == Some(clip.as_str()) {
+                    false
+                } else {
+                    g.last_seen_clipboard = Some(clip.clone());
+                    true
+                }
+            };
+            if !changed {
+                return;
+            }
+            let Some(urls) = platform::extract_clipboard_download_urls(&clip) else {
+                return;
+            };
+            if let Some(win) = weak.upgrade()
+                && win.get_backend_status() == BackendStatus::Connected
+                && !win.get_new_task_open()
+            {
+                restore_window(&win);
+                win.set_new_task_uris_text(SharedString::from(urls));
+                win.set_new_task_open(true);
+            }
+        });
+    }
 
     // Intercept window close: either hide to system tray or perform graceful shutdown.
     {

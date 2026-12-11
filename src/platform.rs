@@ -342,6 +342,86 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> io::Result<()> {
     }
 }
 
+/// Puts the host system into sleep (suspend) state.
+pub fn suspend_system() -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        #[link(name = "powrprof")]
+        unsafe extern "system" {
+            fn SetSuspendState(hibernate: u8, force: u8, wakeup_events_disabled: u8) -> u8;
+        }
+        // SAFETY: Standard Win32 power API requesting non-forced sleep with wake events enabled.
+        let ok = unsafe { SetSuspendState(0, 0, 0) };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "system sleep is only implemented on Windows",
+        ))
+    }
+}
+
+/// Schedules an OS shutdown after `delay_secs` seconds (can be cancelled with [`cancel_scheduled_shutdown`]).
+pub fn schedule_shutdown(delay_secs: u32) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let status = Command::new("shutdown.exe")
+            .args(["/s", "/t", &delay_secs.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "shutdown.exe exited with {status}"
+            )))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = delay_secs;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "scheduled shutdown is only implemented on Windows",
+        ))
+    }
+}
+
+/// Cancels a previously scheduled OS shutdown, if any.
+pub fn cancel_scheduled_shutdown() -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let status = Command::new("shutdown.exe")
+            .arg("/a")
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "shutdown.exe /a exited with {status}"
+            )))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "cancel shutdown is only implemented on Windows",
+        ))
+    }
+}
+
 #[cfg(windows)]
 fn shell_open_and_select_item(path: &Path) -> io::Result<()> {
     use std::ffi::c_void;

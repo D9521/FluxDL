@@ -1,0 +1,435 @@
+import { Theme } from "../../theme.slint";
+import {
+    FluxButton,
+    ButtonVariant,
+    FluxTextField,
+    FluxNumberStepper,
+    FluxSwitch,
+} from "../../components/controls.slint";
+import { SectionHeader, SettingsCard, CardDivider, SettingRow } from "common.slint";
+
+export component NetworkSection inherits VerticalLayout {
+    in-out property <string> setting-proxy: "";
+    in-out property <string> setting-no-proxy: "";
+    in-out property <string> setting-user-agent: "";
+    in-out property <int> setting-timeout: 60;
+    in-out property <int> setting-max-tries: 5;
+    in-out property <int> setting-retry-wait: 5;
+
+    pure callback validate-setting(string, string) -> bool;
+    callback apply-setting(string, string);
+
+    property <bool> proxy-invalid: false;
+
+    public function clear-validation-errors() {
+        proxy-invalid = false;
+    }
+
+    timer-timeout := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-setting("timeout", root.setting-timeout);
+        }
+    }
+
+    timer-tries := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-setting("max-tries", root.setting-max-tries);
+        }
+    }
+
+    timer-retry-wait := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-setting("retry-wait", root.setting-retry-wait);
+        }
+    }
+
+    spacing: Theme.sp-2;
+    SectionHeader { text: @tr("NETWORK & CONNECTION"); }
+
+    SettingsCard {
+        SettingRow {
+            label: @tr("Proxy server");
+            hint: proxy-invalid
+                ? @tr("Invalid proxy address. Example: http://127.0.0.1:7890")
+                : @tr("Leave empty to disable proxy");
+
+            FluxTextField {
+                width: 224px;
+                text <=> root.setting-proxy;
+                placeholder: "http://127.0.0.1:7890";
+                invalid: proxy-invalid;
+                edited(v) => {
+                    root.proxy-invalid = !root.validate-setting("all-proxy", v);
+                }
+                accepted(v) => {
+                    if root.validate-setting("all-proxy", v) {
+                        root.proxy-invalid = false;
+                        root.apply-setting("all-proxy", v);
+                    } else {
+                        root.proxy-invalid = true;
+                    }
+                }
+                focus-lost(v) => {
+                    if root.validate-setting("all-proxy", v) {
+                        root.proxy-invalid = false;
+                        root.apply-setting("all-proxy", v);
+                    } else {
+                        root.proxy-invalid = true;
+                    }
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Bypass proxy for hosts");
+            hint: @tr("Comma-separated hostnames or domains to connect directly");
+
+            FluxTextField {
+                width: 224px;
+                text <=> root.setting-no-proxy;
+                placeholder: "localhost,127.0.0.1,*.lan";
+                accepted(v) => { root.apply-setting("no-proxy", v); }
+                focus-lost(v) => { root.apply-setting("no-proxy", v); }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Custom User-Agent");
+            hint: @tr("Spoof a browser UA when servers block default aria2 requests");
+
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+
+                FluxTextField {
+                    width: 176px;
+                    text <=> root.setting-user-agent;
+                    placeholder: @tr("aria2 default");
+                    accepted(v) => { root.apply-setting("user-agent", v); }
+                    focus-lost(v) => { root.apply-setting("user-agent", v); }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    FluxButton {
+                        text: "Chrome";
+                        variant: ButtonVariant.secondary;
+                        compact: true;
+                        clicked => {
+                            root.setting-user-agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+                            root.apply-setting("user-agent", root.setting-user-agent);
+                        }
+                    }
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Connection timeout (seconds)");
+            hint: @tr("Time to wait before timing out an unresponsive connection (1–600)");
+
+            FluxNumberStepper {
+                value <=> root.setting-timeout;
+                minimum: 1;
+                maximum: 600;
+                step: 5;
+                changed-value(_) => {
+                    timer-timeout.running = false;
+                    timer-timeout.running = true;
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Max retries");
+            hint: @tr("Retry attempts on transient errors (0 = unlimited, 0–99)");
+
+            FluxNumberStepper {
+                value <=> root.setting-max-tries;
+                minimum: 0;
+                maximum: 99;
+                step: 1;
+                changed-value(_) => {
+                    timer-tries.running = false;
+                    timer-tries.running = true;
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Retry wait interval (seconds)");
+            hint: @tr("Delay before retrying a failed request (0–600)");
+
+            FluxNumberStepper {
+                value <=> root.setting-retry-wait;
+                minimum: 0;
+                maximum: 600;
+                step: 5;
+                changed-value(_) => {
+                    timer-retry-wait.running = false;
+                    timer-retry-wait.running = true;
+                }
+            }
+        }
+    }
+}
+
+export component BitTorrentSection inherits VerticalLayout {
+    in-out property <string> setting-seed-ratio: "1.0";
+    in-out property <int> setting-seed-time: 0;
+    in-out property <bool> setting-enable-dht: true;
+    in-out property <bool> setting-enable-pex: true;
+    in-out property <bool> setting-enable-lpd: false;
+    in-out property <int> setting-bt-max-peers: 55;
+    in-out property <string> setting-listen-port: "6881-6999";
+    in-out property <bool> setting-bt-save-metadata: false;
+    in-out property <bool> setting-bt-force-encryption: false;
+    in-out property <string> setting-bt-tracker: "";
+
+    pure callback validate-setting(string, string) -> bool;
+    callback apply-setting(string, string);
+
+    property <bool> seed-ratio-invalid: false;
+    property <bool> listen-port-invalid: false;
+
+    public function clear-validation-errors() {
+        seed-ratio-invalid = false;
+        listen-port-invalid = false;
+    }
+
+    timer-seed-time := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-setting("seed-time", root.setting-seed-time);
+        }
+    }
+
+    timer-max-peers := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.apply-setting("bt-max-peers", root.setting-bt-max-peers);
+        }
+    }
+
+    spacing: Theme.sp-2;
+    SectionHeader { text: @tr("BITTORRENT"); }
+
+    SettingsCard {
+        SettingRow {
+            label: @tr("Seed ratio");
+            hint: seed-ratio-invalid
+                ? @tr("Enter a non-negative number (e.g. 1.0 or 0).")
+                : @tr("0 = stop seeding immediately after download completes");
+
+            FluxTextField {
+                width: 120px;
+                text <=> root.setting-seed-ratio;
+                placeholder: "1.0";
+                invalid: seed-ratio-invalid;
+                edited(v) => {
+                    root.seed-ratio-invalid = !root.validate-setting("seed-ratio", v);
+                }
+                accepted(v) => {
+                    if root.validate-setting("seed-ratio", v) {
+                        root.seed-ratio-invalid = false;
+                        root.apply-setting("seed-ratio", v);
+                    } else {
+                        root.seed-ratio-invalid = true;
+                    }
+                }
+                focus-lost(v) => {
+                    if root.validate-setting("seed-ratio", v) {
+                        root.seed-ratio-invalid = false;
+                        root.apply-setting("seed-ratio", v);
+                    } else {
+                        root.seed-ratio-invalid = true;
+                    }
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Max seed time (minutes)");
+            hint: @tr("Stop seeding after N minutes (0 = stop immediately, 0–10080)");
+
+            FluxNumberStepper {
+                value <=> root.setting-seed-time;
+                minimum: 0;
+                maximum: 10080;
+                step: 10;
+                changed-value(_) => {
+                    timer-seed-time.running = false;
+                    timer-seed-time.running = true;
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Enable DHT");
+            hint: @tr("Decentralized peer discovery for Magnet links (disable for private trackers). Takes effect after restart.");
+
+            FluxSwitch {
+                checked <=> root.setting-enable-dht;
+                toggled(on) => { root.apply-setting("enable-dht", on ? "true" : "false"); }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Enable Peer Exchange (PEX)");
+            hint: @tr("Exchange peer lists with connected peers to find more sources");
+
+            FluxSwitch {
+                checked <=> root.setting-enable-pex;
+                toggled(on) => { root.apply-setting("enable-peer-exchange", on ? "true" : "false"); }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Enable Local Peer Discovery (LPD)");
+            hint: @tr("Discover peers downloading the same torrent on your local network");
+
+            FluxSwitch {
+                checked <=> root.setting-enable-lpd;
+                toggled(on) => { root.apply-setting("bt-enable-lpd", on ? "true" : "false"); }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Max peers per torrent");
+            hint: @tr("Limit simultaneous BitTorrent peer connections (0 = unlimited, 0–500)");
+
+            FluxNumberStepper {
+                value <=> root.setting-bt-max-peers;
+                minimum: 0;
+                maximum: 500;
+                step: 5;
+                changed-value(_) => {
+                    timer-max-peers.running = false;
+                    timer-max-peers.running = true;
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("BitTorrent listen ports");
+            hint: listen-port-invalid
+                ? @tr("Invalid port range. Example: 6881-6999 or 6881")
+                : @tr("TCP port or range for incoming BT connections (e.g. 6881-6999). Takes effect after restart.");
+
+            FluxTextField {
+                width: 156px;
+                text <=> root.setting-listen-port;
+                placeholder: "6881-6999";
+                invalid: listen-port-invalid;
+                edited(v) => {
+                    root.listen-port-invalid = !root.validate-setting("listen-port", v);
+                }
+                accepted(v) => {
+                    if root.validate-setting("listen-port", v) {
+                        root.listen-port-invalid = false;
+                        root.apply-setting("listen-port", v);
+                    } else {
+                        root.listen-port-invalid = true;
+                    }
+                }
+                focus-lost(v) => {
+                    if root.validate-setting("listen-port", v) {
+                        root.listen-port-invalid = false;
+                        root.apply-setting("listen-port", v);
+                    } else {
+                        root.listen-port-invalid = true;
+                    }
+                }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Save Magnet metadata as .torrent");
+            hint: @tr("Keep a local .torrent copy after resolving a Magnet link");
+
+            FluxSwitch {
+                checked <=> root.setting-bt-save-metadata;
+                toggled(on) => { root.apply-setting("bt-save-metadata", on ? "true" : "false"); }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Force BitTorrent encryption");
+            hint: @tr("Encrypt peer traffic to reduce ISP throttling");
+
+            FluxSwitch {
+                checked <=> root.setting-bt-force-encryption;
+                toggled(on) => { root.apply-setting("bt-force-encryption", on ? "true" : "false"); }
+            }
+        }
+
+        CardDivider {}
+
+        VerticalLayout {
+            padding-left: Theme.sp-4;
+            padding-right: Theme.sp-4;
+            padding-top: 12px;
+            padding-bottom: 14px;
+            spacing: 6px;
+
+            Text {
+                text: @tr("Custom BitTorrent trackers");
+                color: Theme.text;
+                font-size: Theme.fs-md;
+                font-weight: 500;
+            }
+
+            Text {
+                text: @tr("Comma-separated tracker URLs appended to Magnet and torrent downloads");
+                color: Theme.text-2;
+                font-size: Theme.fs-xs;
+                wrap: word-wrap;
+            }
+
+            FluxTextField {
+                text <=> root.setting-bt-tracker;
+                placeholder: "udp://tracker.opentrackr.org:1337/announce,http://...";
+                accepted(v) => { root.apply-setting("bt-tracker", v); }
+                focus-lost(v) => { root.apply-setting("bt-tracker", v); }
+            }
+        }
+    }
+}

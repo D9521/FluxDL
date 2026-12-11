@@ -102,13 +102,17 @@ impl CompletionTracker {
         }
 
         if self.initialized {
+            let mut completed_any = false;
             for t in &snapshot.stopped {
                 if self.in_flight.contains(&t.gid) {
                     match t.status {
-                        TaskStatus::Complete => sink.emit(UiEvent::TaskFinished {
-                            name: t.display_name(),
-                            succeeded: true,
-                        }),
+                        TaskStatus::Complete => {
+                            completed_any = true;
+                            sink.emit(UiEvent::TaskFinished {
+                                name: t.display_name(),
+                                succeeded: true,
+                            });
+                        }
                         TaskStatus::Error => sink.emit(UiEvent::TaskFinished {
                             name: t.display_name(),
                             succeeded: false,
@@ -116,6 +120,9 @@ impl CompletionTracker {
                         _ => {}
                     }
                 }
+            }
+            if completed_any && next_in_flight.is_empty() {
+                sink.emit(UiEvent::AllTasksCompleted);
             }
         } else {
             self.initialized = true;
