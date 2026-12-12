@@ -43,10 +43,17 @@ pub struct ControllerConfig {
 
 /// Computes the adaptive polling interval: 1s while tasks are active, 4s when idle.
 pub fn next_poll_interval(num_active: u64) -> Duration {
+    next_poll_interval_for_visibility(num_active, true)
+}
+
+/// Computes the adaptive polling interval, lengthening idle polls to 10s while minimized to the tray.
+pub fn next_poll_interval_for_visibility(num_active: u64, ui_visible: bool) -> Duration {
     if num_active > 0 {
         Duration::from_secs(1)
-    } else {
+    } else if ui_visible {
         Duration::from_secs(4)
+    } else {
+        Duration::from_secs(10)
     }
 }
 
@@ -173,10 +180,11 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
     let (mut watcher, mut conf_rx) = start_watcher(&active_conf_path);
 
     let mut backend = start_backend(&cfg.exe_dir, &config_sync, false, &sink).await;
+    let mut ui_visible = true;
     let mut poll_interval = Duration::from_secs(4);
 
     if let Some(ref mut b) = backend {
-        poll_interval = poll_once(b, &mut completions, &sink).await;
+        poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
     }
 
     let poll_sleep = tokio::time::sleep(poll_interval);
@@ -201,9 +209,31 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
                     Command::SavePrefs(prefs) => {
                         let _ = save_prefs(&paths.ui_ini, &prefs);
                     }
+                    Command::SetUiVisible(visible) => {
+                        let became_visible = !ui_visible && visible;
+                        ui_visible = visible;
+                        if became_visible {
+                            if let Some(ref mut b) = backend {
+                                poll_interval =
+                                    poll_once(b, &mut completions, ui_visible, &sink).await;
+                                if b.consecutive_failures >= 2
+                                    && b.process.try_wait().ok().flatten().is_some()
+                                {
+                                    backend = None;
+                                    sink.emit(UiEvent::Backend(BackendState::Disconnected));
+                                } else {
+                                    poll_sleep.as_mut().reset(Instant::now() + poll_interval);
+                                }
+                            }
+                        } else if !ui_visible {
+                            poll_sleep
+                                .as_mut()
+                                .reset(Instant::now() + next_poll_interval_for_visibility(0, false));
+                        }
+                    }
                     Command::RefreshNow => {
                         if let Some(ref mut b) = backend {
-                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                             if b.consecutive_failures >= 2 && b.process.try_wait().ok().flatten().is_some() {
                                 backend = None;
                                 sink.emit(UiEvent::Backend(BackendState::Disconnected));
@@ -215,63 +245,63 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
                     Command::AddUris { uris, dir } => {
                         handle_add_uris(&mut backend, uris, dir, &sink).await;
                         if let Some(ref mut b) = backend {
-                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::AddTorrent { path, dir } => {
                         handle_add_torrent(&mut backend, &path, dir, &sink).await;
                         if let Some(ref mut b) = backend {
-                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::Pause(gid) => {
                         if let Some(ref mut b) = backend {
                             let _ = b.rpc.pause(&gid).await;
-                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::Resume(gid) => {
                         if let Some(ref mut b) = backend {
                             let _ = b.rpc.unpause(&gid).await;
-                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::Retry(gid) => {
                         handle_retry(&mut backend, &gid, &sink).await;
                         if let Some(ref mut b) = backend {
-                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::PauseAll => {
                         if let Some(ref mut b) = backend {
                             let _ = b.rpc.pause_all().await;
-                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::ResumeAll => {
                         if let Some(ref mut b) = backend {
                             let _ = b.rpc.unpause_all().await;
-                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::Remove { gid, delete_files } => {
                         handle_remove(&mut backend, &gid, delete_files, &sink).await;
                         if let Some(ref mut b) = backend {
-                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
                     Command::ClearCompleted => {
                         handle_clear_completed(&mut backend, &sink).await;
                         if let Some(ref mut b) = backend {
-                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         }
                     }
@@ -324,7 +354,7 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
                                 }
                                 backend = start_backend(&cfg.exe_dir, &config_sync, true, &sink).await;
                                 if let Some(ref mut b) = backend {
-                                    poll_interval = poll_once(b, &mut completions, &sink).await;
+                                    poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                                     poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                                 }
                             }
@@ -348,7 +378,7 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
                             tracker.restart_required.clear();
                             tracker.backend_pending = false;
                             sink.emit(UiEvent::Sync(tracker.current_state(&config_sync)));
-                            poll_interval = poll_once(b, &mut completions, &sink).await;
+                            poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                             poll_sleep.as_mut().reset(Instant::now() + poll_interval);
                         } else {
                             sink.emit(UiEvent::Sync(tracker.current_state(&config_sync)));
@@ -358,7 +388,7 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
             }
             () = &mut poll_sleep, if polling_enabled => {
                 if let Some(ref mut b) = backend {
-                    poll_interval = poll_once(b, &mut completions, &sink).await;
+                    poll_interval = poll_once(b, &mut completions, ui_visible, &sink).await;
                     if b.consecutive_failures >= 2 && b.process.try_wait().ok().flatten().is_some() {
                         backend = None;
                         sink.emit(UiEvent::Backend(BackendState::Disconnected));
@@ -503,19 +533,27 @@ async fn start_backend(
 async fn poll_once(
     backend: &mut RunningBackend,
     completions: &mut CompletionTracker,
+    ui_visible: bool,
     sink: &impl UiSink,
 ) -> Duration {
     match backend.rpc.poll_snapshot().await {
         Ok(snapshot) => {
             backend.consecutive_failures = 0;
             completions.observe(&snapshot, sink);
-            let interval = next_poll_interval(snapshot.global_stat.num_active);
-            emit_snapshot(snapshot, sink);
+            let interval =
+                next_poll_interval_for_visibility(snapshot.global_stat.num_active, ui_visible);
+            if ui_visible {
+                emit_snapshot(snapshot, sink);
+            }
             interval
         }
         Err(_) => {
             backend.consecutive_failures = backend.consecutive_failures.saturating_add(1);
-            Duration::from_secs(4)
+            if ui_visible {
+                Duration::from_secs(4)
+            } else {
+                Duration::from_secs(10)
+            }
         }
     }
 }
@@ -1025,6 +1063,14 @@ mod tests {
         assert_eq!(next_poll_interval(0), Duration::from_secs(4));
         assert_eq!(next_poll_interval(1), Duration::from_secs(1));
         assert_eq!(next_poll_interval(10), Duration::from_secs(1));
+        assert_eq!(
+            next_poll_interval_for_visibility(0, false),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            next_poll_interval_for_visibility(2, false),
+            Duration::from_secs(1)
+        );
     }
 
     #[test]

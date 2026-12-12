@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use fluxdl::app::command::Command;
 use fluxdl::app::event::{
-    BackendState, ConfErrorKind as AppConfErrorKind, Notice, SyncState, TaskKind as AppTaskKind,
-    TaskState as AppTaskState, TaskView, UiEvent, UiSink,
+    BackendState, ConfErrorKind as AppConfErrorKind, GlobalView, Notice, SyncState,
+    TaskKind as AppTaskKind, TaskState as AppTaskState, TaskView, UiEvent, UiSink,
 };
 use fluxdl::app::prefs::{AfterAllDone, Lang, ThemeMode, UiPrefs};
 use fluxdl::config_sync::schema::{
@@ -22,24 +22,34 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::tray::SystemTray;
 use crate::ui_gen::{
-    BackendStatus, ConfErrorKind, MainWindow, NoticeKind, SyncStatus, TaskKind, TaskRowData,
-    TaskState,
+    BackendStatus, ConfErrorKind, MainWindow, NavPage, NoticeKind, SyncStatus, TaskKind,
+    TaskRowData, TaskState,
 };
 
 /// Shared runtime UI state synchronized between callbacks, event sink, and tray actions.
 pub struct SharedUiState {
     pub prefs: UiPrefs,
     pub active_conf_path: PathBuf,
+    pub conf_is_custom: bool,
     pub search_query: String,
+    /// Last active navigation page index (`0=downloads`, `1=completed`, `2=settings`).
+    pub current_page: u8,
     pub last_seen_clipboard: Option<String>,
     pub raw_downloading: Vec<TaskView>,
     pub raw_completed: Vec<TaskView>,
     pub shown_downloading: Vec<TaskView>,
     pub shown_completed: Vec<TaskView>,
+    pub last_stat: GlobalView,
+    pub last_backend: BackendState,
+    pub last_settings: BTreeMap<&'static str, String>,
+    pub last_sync: SyncState,
+    pub shutdown_pending: bool,
+    pub system_dark: Option<bool>,
 }
 
 impl SharedUiState {
     pub fn new(initial_prefs: UiPrefs, initial_conf: PathBuf) -> Self {
+        let conf_is_custom = initial_prefs.conf_path.is_some();
         let initial_clip = if initial_prefs.watch_clipboard {
             platform::read_clipboard_text()
         } else {
@@ -48,30 +58,60 @@ impl SharedUiState {
         Self {
             prefs: initial_prefs,
             active_conf_path: initial_conf,
+            conf_is_custom,
             search_query: String::new(),
+            current_page: 0,
             last_seen_clipboard: initial_clip,
             raw_downloading: Vec::new(),
             raw_completed: Vec::new(),
             shown_downloading: Vec::new(),
             shown_completed: Vec::new(),
+            last_stat: GlobalView::default(),
+            last_backend: BackendState::Starting,
+            last_settings: BTreeMap::new(),
+            last_sync: SyncState::Synced,
+            shutdown_pending: false,
+            system_dark: None,
         }
     }
 }
 
-/// Event sink forwarding [`UiEvent`] safely onto the Slint UI event loop via `Weak`.
+/// Frees cached UI task snapshots while the window is torn down in the system tray.
+pub fn release_hidden_ui_caches(shared: &Arc<Mutex<SharedUiState>>) {
+    let mut guard = shared
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.raw_downloading = Vec::new();
+    guard.raw_completed = Vec::new();
+    guard.shown_downloading = Vec::new();
+    guard.shown_completed = Vec::new();
+}
+
+/// Event sink forwarding [`UiEvent`] safely onto the Slint UI event loop via a replaceable `Weak`.
 pub struct SlintUiSink {
-    weak: Weak<MainWindow>,
+    weak_slot: Arc<Mutex<Option<Weak<MainWindow>>>>,
     shared: Arc<Mutex<SharedUiState>>,
     tray: Arc<Mutex<Option<SystemTray>>>,
 }
 
 impl SlintUiSink {
     pub fn new(
-        weak: Weak<MainWindow>,
+        weak_slot: Arc<Mutex<Option<Weak<MainWindow>>>>,
         shared: Arc<Mutex<SharedUiState>>,
         tray: Arc<Mutex<Option<SystemTray>>>,
     ) -> Self {
-        Self { weak, shared, tray }
+        Self {
+            weak_slot,
+            shared,
+            tray,
+        }
+    }
+
+    fn current_weak(&self) -> Option<Weak<MainWindow>> {
+        self.weak_slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 }
 
@@ -117,11 +157,15 @@ impl UiSink for SlintUiSink {
             } => {
                 let total_dl = downloading.len().min(i32::MAX as usize) as i32;
                 let total_comp = completed.len().min(i32::MAX as usize) as i32;
+                let Some(weak) = self.current_weak() else {
+                    return;
+                };
                 let (dl_update, comp_update) = {
                     let mut guard = self
                         .shared
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.last_stat = stat.clone();
                     guard.raw_downloading = downloading;
                     guard.raw_completed = completed;
                     let filtered_dl = filter_tasks(&guard.raw_downloading, &guard.search_query);
@@ -131,7 +175,6 @@ impl UiSink for SlintUiSink {
                     (dl, comp)
                 };
 
-                let weak = self.weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(win) = weak.upgrade() else {
                         return;
@@ -147,60 +190,38 @@ impl UiSink for SlintUiSink {
                 });
             }
             UiEvent::Backend(state) => {
-                let weak = self.weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(win) = weak.upgrade() else {
-                        return;
-                    };
-                    match state {
-                        BackendState::Starting => {
-                            win.set_backend_status(BackendStatus::Starting);
-                            win.set_backend_detail(SharedString::new());
-                            win.set_active_rpc_endpoint(SharedString::new());
-                        }
-                        BackendState::Connected { version, rpc_port } => {
-                            win.set_backend_status(BackendStatus::Connected);
-                            win.set_aria2_version(SharedString::from(version));
-                            win.set_backend_detail(SharedString::new());
-                            win.set_active_rpc_endpoint(SharedString::from(format!(
-                                "http://127.0.0.1:{rpc_port}/jsonrpc"
-                            )));
-                            win.set_banner_dismissed(false);
-                        }
-                        BackendState::NotFound => {
-                            win.set_backend_status(BackendStatus::NotFound);
-                            win.set_backend_detail(SharedString::new());
-                            win.set_active_rpc_endpoint(SharedString::new());
-                            win.set_banner_dismissed(false);
-                        }
-                        BackendState::StartFailed { detail } => {
-                            win.set_backend_status(BackendStatus::StartFailed);
-                            win.set_backend_detail(SharedString::from(first_line_summary(&detail)));
-                            win.set_active_rpc_endpoint(SharedString::new());
-                            win.set_banner_dismissed(false);
-                        }
-                        BackendState::Disconnected => {
-                            win.set_backend_status(BackendStatus::Disconnected);
-                            win.set_backend_detail(SharedString::new());
-                            win.set_active_rpc_endpoint(SharedString::new());
-                            win.set_banner_dismissed(false);
-                        }
-                        BackendState::Restarting => {
-                            win.set_backend_status(BackendStatus::Restarting);
-                            win.set_backend_detail(SharedString::new());
-                            win.set_active_rpc_endpoint(SharedString::new());
-                        }
-                    }
-                });
+                {
+                    let mut guard = self
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.last_backend = state.clone();
+                }
+                if let Some(weak) = self.current_weak() {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(win) = weak.upgrade() else {
+                            return;
+                        };
+                        apply_backend_to_window(&win, &state, true);
+                    });
+                }
             }
             UiEvent::Settings(values) => {
-                let weak = self.weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(win) = weak.upgrade() else {
-                        return;
-                    };
-                    apply_settings_to_window(&win, &values);
-                });
+                {
+                    let mut guard = self
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.last_settings = values.clone();
+                }
+                if let Some(weak) = self.current_weak() {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(win) = weak.upgrade() else {
+                            return;
+                        };
+                        apply_settings_to_window(&win, &values);
+                    });
+                }
             }
             UiEvent::ConfPathChanged { path, is_custom } => {
                 {
@@ -209,15 +230,17 @@ impl UiSink for SlintUiSink {
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     guard.active_conf_path = path.clone();
+                    guard.conf_is_custom = is_custom;
                 }
-                let weak = self.weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(win) = weak.upgrade() else {
-                        return;
-                    };
-                    win.set_conf_path(SharedString::from(path.to_string_lossy().as_ref()));
-                    win.set_conf_is_custom(is_custom);
-                });
+                if let Some(weak) = self.current_weak() {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(win) = weak.upgrade() else {
+                            return;
+                        };
+                        win.set_conf_path(SharedString::from(path.to_string_lossy().as_ref()));
+                        win.set_conf_is_custom(is_custom);
+                    });
+                }
             }
             UiEvent::TaskFinished { name, succeeded } => {
                 let (notify_enabled, lang) = {
@@ -241,19 +264,19 @@ impl UiSink for SlintUiSink {
                 }
             }
             UiEvent::AllTasksCompleted => {
-                let action = {
+                let (action, lang) = {
                     let guard = self
                         .shared
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard.prefs.after_all_done
+                    (guard.prefs.after_all_done, guard.prefs.language)
                 };
                 match action {
                     AfterAllDone::None => {}
                     AfterAllDone::Sleep => {
-                        let weak = self.weak.clone();
+                        let weak = self.current_weak();
                         let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(win) = weak.upgrade() {
+                            if let Some(win) = weak.and_then(|w| w.upgrade()) {
                                 win.invoke_show_toast(
                                     NoticeKind::SleepTriggered,
                                     SharedString::new(),
@@ -265,57 +288,64 @@ impl UiSink for SlintUiSink {
                     }
                     AfterAllDone::Shutdown => {
                         if platform::schedule_shutdown(60).is_ok() {
-                            let weak = self.weak.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(win) = weak.upgrade() {
-                                    win.set_shutdown_pending(true);
-                                    win.invoke_show_toast(
-                                        NoticeKind::ShutdownScheduled,
-                                        SharedString::new(),
-                                        0,
-                                    );
-                                }
-                            });
+                            {
+                                let mut guard = self
+                                    .shared
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                guard.shutdown_pending = true;
+                            }
+                            if let Ok(tray_guard) = self.tray.lock()
+                                && let Some(tray) = tray_guard.as_ref()
+                            {
+                                let (title, body) = match lang {
+                                    Lang::ZhTw => {
+                                        ("所有下載已完成", "系統將於 60 秒後關機，可於設置中取消")
+                                    }
+                                    Lang::En => (
+                                        "All Downloads Finished",
+                                        "System will shut down in 60s (cancel in Settings)",
+                                    ),
+                                };
+                                tray.notify(title, body, false);
+                            }
+                            if let Some(weak) = self.current_weak() {
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = weak.upgrade() {
+                                        win.set_shutdown_pending(true);
+                                        win.invoke_show_toast(
+                                            NoticeKind::ShutdownScheduled,
+                                            SharedString::new(),
+                                            0,
+                                        );
+                                    }
+                                });
+                            }
                         }
                     }
                 }
             }
             UiEvent::Sync(state) => {
-                let weak = self.weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(win) = weak.upgrade() else {
-                        return;
-                    };
-                    match state {
-                        SyncState::Synced => {
-                            win.set_sync_status(SyncStatus::Synced);
-                            win.set_restart_keys(SharedString::new());
-                            win.set_conf_error_line(0);
-                            win.set_conf_error_kind(ConfErrorKind::None);
-                            win.set_conf_error_key(SharedString::new());
-                        }
-                        SyncState::Saving => {
-                            win.set_sync_status(SyncStatus::Saving);
-                        }
-                        SyncState::RestartRequired(keys) => {
-                            win.set_sync_status(SyncStatus::RestartRequired);
-                            win.set_restart_keys(SharedString::from(keys.join(", ")));
-                        }
-                        SyncState::ConfError { line, kind, key } => {
-                            win.set_sync_status(SyncStatus::ConfError);
-                            win.set_conf_error_line(line.min(i32::MAX as usize) as i32);
-                            win.set_conf_error_kind(map_conf_error_kind(kind));
-                            win.set_conf_error_key(SharedString::from(key));
-                            win.set_banner_dismissed(false);
-                        }
-                        SyncState::BackendPending => {
-                            win.set_sync_status(SyncStatus::BackendPending);
-                        }
-                    }
-                });
+                {
+                    let mut guard = self
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.last_sync = state.clone();
+                }
+                if let Some(weak) = self.current_weak() {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(win) = weak.upgrade() else {
+                            return;
+                        };
+                        apply_sync_to_window(&win, &state, true);
+                    });
+                }
             }
             UiEvent::Notice(notice) => {
-                let weak = self.weak.clone();
+                let Some(weak) = self.current_weak() else {
+                    return;
+                };
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(win) = weak.upgrade() else {
                         return;
@@ -838,8 +868,15 @@ pub fn wire_window(
     }
     {
         let weak = window.as_weak();
+        let state = Arc::clone(&shared);
         window.on_cancel_shutdown(move || {
             let _ = platform::cancel_scheduled_shutdown();
+            {
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.shutdown_pending = false;
+            }
             if let Some(win) = weak.upgrade() {
                 win.set_shutdown_pending(false);
                 win.invoke_show_toast(NoticeKind::ShutdownCancelled, SharedString::new(), 0);
@@ -976,6 +1013,154 @@ pub fn wire_window(
         window.on_restart_backend(move || {
             let _ = tx.send(Command::RestartBackend);
         });
+    }
+}
+
+/// Hydrates a newly created `MainWindow` with the latest backend, settings, sync, and task state.
+pub fn hydrate_window_from_state(win: &MainWindow, shared: &Arc<Mutex<SharedUiState>>) {
+    let (
+        stat,
+        backend,
+        settings,
+        sync,
+        conf_path,
+        conf_is_custom,
+        search_query,
+        current_page,
+        shutdown_pending,
+        total_dl,
+        total_comp,
+        dl_rows,
+        comp_rows,
+    ) = {
+        let mut g = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let total_dl = g.raw_downloading.len().min(i32::MAX as usize) as i32;
+        let total_comp = g.raw_completed.len().min(i32::MAX as usize) as i32;
+        let filtered_dl = filter_tasks(&g.raw_downloading, &g.search_query);
+        let filtered_comp = filter_tasks(&g.raw_completed, &g.search_query);
+        g.shown_downloading = filtered_dl.clone();
+        g.shown_completed = filtered_comp.clone();
+        (
+            g.last_stat.clone(),
+            g.last_backend.clone(),
+            g.last_settings.clone(),
+            g.last_sync.clone(),
+            g.active_conf_path.clone(),
+            g.conf_is_custom,
+            g.search_query.clone(),
+            g.current_page,
+            g.shutdown_pending,
+            total_dl,
+            total_comp,
+            filtered_dl,
+            filtered_comp,
+        )
+    };
+
+    win.set_current_page(match current_page {
+        1 => NavPage::Completed,
+        2 => NavPage::Settings,
+        _ => NavPage::Downloads,
+    });
+    win.set_search_query(SharedString::from(search_query));
+    win.set_conf_path(SharedString::from(conf_path.to_string_lossy().as_ref()));
+    win.set_conf_is_custom(conf_is_custom);
+    win.set_shutdown_pending(shutdown_pending);
+    win.set_down_speed(SharedString::from(stat.down_speed));
+    win.set_up_speed(SharedString::from(stat.up_speed));
+    win.set_active_count(stat.num_active.min(i32::MAX as u64) as i32);
+    win.set_total_downloading_count(total_dl);
+    win.set_total_completed_count(total_comp);
+
+    apply_backend_to_window(win, &backend, false);
+    if !settings.is_empty() {
+        apply_settings_to_window(win, &settings);
+    }
+    apply_sync_to_window(win, &sync, false);
+    apply_model_update(win.get_downloading_tasks(), ModelUpdate::Rebuild(dl_rows));
+    apply_model_update(win.get_completed_tasks(), ModelUpdate::Rebuild(comp_rows));
+}
+
+fn apply_backend_to_window(win: &MainWindow, state: &BackendState, reset_banner: bool) {
+    match state {
+        BackendState::Starting => {
+            win.set_backend_status(BackendStatus::Starting);
+            win.set_backend_detail(SharedString::new());
+            win.set_active_rpc_endpoint(SharedString::new());
+        }
+        BackendState::Connected { version, rpc_port } => {
+            win.set_backend_status(BackendStatus::Connected);
+            win.set_aria2_version(SharedString::from(version.as_str()));
+            win.set_backend_detail(SharedString::new());
+            win.set_active_rpc_endpoint(SharedString::from(format!(
+                "http://127.0.0.1:{rpc_port}/jsonrpc"
+            )));
+            if reset_banner {
+                win.set_banner_dismissed(false);
+            }
+        }
+        BackendState::NotFound => {
+            win.set_backend_status(BackendStatus::NotFound);
+            win.set_backend_detail(SharedString::new());
+            win.set_active_rpc_endpoint(SharedString::new());
+            if reset_banner {
+                win.set_banner_dismissed(false);
+            }
+        }
+        BackendState::StartFailed { detail } => {
+            win.set_backend_status(BackendStatus::StartFailed);
+            win.set_backend_detail(SharedString::from(first_line_summary(detail)));
+            win.set_active_rpc_endpoint(SharedString::new());
+            if reset_banner {
+                win.set_banner_dismissed(false);
+            }
+        }
+        BackendState::Disconnected => {
+            win.set_backend_status(BackendStatus::Disconnected);
+            win.set_backend_detail(SharedString::new());
+            win.set_active_rpc_endpoint(SharedString::new());
+            if reset_banner {
+                win.set_banner_dismissed(false);
+            }
+        }
+        BackendState::Restarting => {
+            win.set_backend_status(BackendStatus::Restarting);
+            win.set_backend_detail(SharedString::new());
+            win.set_active_rpc_endpoint(SharedString::new());
+        }
+    }
+}
+
+fn apply_sync_to_window(win: &MainWindow, state: &SyncState, reset_banner: bool) {
+    match state {
+        SyncState::Synced => {
+            win.set_sync_status(SyncStatus::Synced);
+            win.set_restart_keys(SharedString::new());
+            win.set_conf_error_line(0);
+            win.set_conf_error_kind(ConfErrorKind::None);
+            win.set_conf_error_key(SharedString::new());
+        }
+        SyncState::Saving => {
+            win.set_sync_status(SyncStatus::Saving);
+        }
+        SyncState::RestartRequired(keys) => {
+            win.set_sync_status(SyncStatus::RestartRequired);
+            win.set_restart_keys(SharedString::from(keys.join(", ")));
+        }
+        SyncState::ConfError { line, kind, key } => {
+            win.set_sync_status(SyncStatus::ConfError);
+            win.set_conf_error_line((*line).min(i32::MAX as usize) as i32);
+            win.set_conf_error_kind(map_conf_error_kind(*kind));
+            win.set_conf_error_key(SharedString::from(key.as_str()));
+            if reset_banner {
+                win.set_banner_dismissed(false);
+            }
+        }
+        SyncState::BackendPending => {
+            win.set_sync_status(SyncStatus::BackendPending);
+        }
     }
 }
 

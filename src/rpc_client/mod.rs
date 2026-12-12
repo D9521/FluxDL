@@ -149,16 +149,16 @@ impl Aria2Rpc {
             RpcError::Decode(format!("HTTP {status} invalid JSON response: {err}"))
         })?;
 
-        let Some(obj) = envelope.as_object() else {
+        let Value::Object(mut obj) = envelope else {
             return Err(RpcError::Decode(format!(
                 "HTTP {status} JSON-RPC response was not an object"
             )));
         };
 
-        if let Some(err_val) = obj.get("error")
+        if let Some(err_val) = obj.remove("error")
             && !err_val.is_null()
         {
-            let fault: JsonRpcFault = serde_json::from_value(err_val.clone())
+            let fault: JsonRpcFault = serde_json::from_value(err_val)
                 .map_err(|err| RpcError::Decode(format!("invalid JSON-RPC error object: {err}")))?;
             return Err(RpcError::Rpc {
                 code: fault.code,
@@ -166,8 +166,8 @@ impl Aria2Rpc {
             });
         }
 
-        if let Some(result_val) = obj.get("result") {
-            return Ok(result_val.clone());
+        if let Some(result_val) = obj.remove("result") {
+            return Ok(result_val);
         }
 
         Err(RpcError::Decode(format!(

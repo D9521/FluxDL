@@ -146,6 +146,7 @@ export component MainWindow inherits Window {
     in-out property <string> toast-detail: "";
     in-out property <int> toast-count: 0;
     in-out property <bool> toast-visible: false;
+    property <int> settings-validation-reset-seq: 0;
 
     public function show-toast(kind: NoticeKind, detail: string, count: int) {
         toast-kind = kind;
@@ -159,11 +160,10 @@ export component MainWindow inherits Window {
     public function open-new-task-dialog() {
         root.prepare-new-task();
         root.new-task-open = true;
-        new-dialog.focus-input();
     }
 
     public function reset-settings-validation() {
-        settings-page.clear-validation-errors();
+        root.settings-validation-reset-seq += 1;
     }
 
     public function apply-color-scheme(idx: int) {
@@ -272,8 +272,13 @@ export component MainWindow inherits Window {
                 }
             }
             if event.modifiers.control && event.text == Key.Return {
-                if root.new-task-open {
-                    new-dialog.submit-if-valid();
+                if root.new-task-open && (root.new-task-uris-text != "" || root.new-task-torrent-path != "") {
+                    root.submit-new-task(root.new-task-uris-text, root.new-task-torrent-path, root.new-task-save-dir);
+                    root.new-task-uris-text = "";
+                    root.new-task-torrent-path = "";
+                    root.new-task-torrent-name = "";
+                    root.new-task-save-dir = "";
+                    root.new-task-open = false;
                     return accept;
                 }
             }
@@ -376,10 +381,10 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    settings-page := SettingsPage {
-                        visible: root.current-page == NavPage.settings;
+                    if root.current-page == NavPage.settings: SettingsPage {
                         width: parent.width;
                         height: parent.height;
+                        validation-reset-seq: root.settings-validation-reset-seq;
                         setting-dir <=> root.setting-dir;
                         setting-max-concurrent <=> root.setting-max-concurrent;
                         setting-max-conn-per-server <=> root.setting-max-conn-per-server;
@@ -472,9 +477,8 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Modal dialogs
-        new-dialog := NewTaskDialog {
-            visible: root.new-task-open;
+        // Modal dialogs (lazily instantiated only while open to minimize idle RAM)
+        if root.new-task-open: NewTaskDialog {
             width: parent.width;
             height: parent.height;
             open <=> root.new-task-open;

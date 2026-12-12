@@ -422,6 +422,28 @@ pub fn cancel_scheduled_shutdown() -> io::Result<()> {
     }
 }
 
+/// Compacts the process heap and asks the OS to trim unused pages from the working set.
+///
+/// Called after tearing down the GUI window when minimizing to the system tray so idle
+/// background memory stays minimal in Windows Task Manager.
+pub fn trim_process_memory() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+
+        // SAFETY: Valid Win32 calls on the current process handle and default process heap.
+        unsafe {
+            let heap = GetProcessHeap();
+            if !heap.is_null() {
+                HeapCompact(heap, 0);
+            }
+            // Passing `(usize::MAX, usize::MAX)` instructs Windows to empty unused pages from the working set.
+            SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+    }
+}
+
 #[cfg(windows)]
 fn shell_open_and_select_item(path: &Path) -> io::Result<()> {
     use std::ffi::c_void;

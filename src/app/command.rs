@@ -40,6 +40,9 @@ pub enum Command {
     RestartBackend,
     /// Persists UI-only preferences (`ui.ini`).
     SavePrefs(UiPrefs),
+    /// Informs the controller whether a GUI window is currently visible so background polling
+    /// can skip UI snapshot allocations and lengthen idle intervals while in the tray.
+    SetUiVisible(bool),
     /// Triggers an immediate poll refresh.
     RefreshNow,
     /// Gracefully shuts down the backend and emits [`super::event::UiEvent::ShutdownComplete`].

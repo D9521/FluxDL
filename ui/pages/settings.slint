@@ -79,6 +79,11 @@ export component SettingsPage inherits Rectangle {
     in property <string> conf-error-key: "";
     in-out property <int> setting-save-session-interval: 30;
     in-out property <int> setting-log-level-index: 3;
+    in property <int> validation-reset-seq: 0;
+
+    changed validation-reset-seq => {
+        root.clear-validation-errors();
+    }
 
     // Validation & callbacks
     pure callback validate-setting(string, string) -> bool;

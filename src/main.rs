@@ -18,17 +18,200 @@ use std::time::Duration;
 
 use fluxdl::app::command::Command;
 use fluxdl::app::controller::{ControllerConfig, run as run_controller};
+use fluxdl::app::event::BackendState;
 use fluxdl::app::prefs::{Lang, ThemeMode, load_prefs};
 use fluxdl::config_sync::template::resolve_data_dir;
 use fluxdl::platform;
 use slint::{
-    CloseRequestResponse, ComponentHandle, LogicalSize, SharedString, Timer, TimerMode, WindowSize,
+    CloseRequestResponse, ComponentHandle, LogicalSize, SharedString, Timer, TimerMode, Weak,
+    WindowSize,
 };
 use tokio::sync::mpsc;
 
-use bridge::{SharedUiState, SlintUiSink, apply_bundled_language, wire_window};
+use bridge::{
+    SharedUiState, SlintUiSink, apply_bundled_language, hydrate_window_from_state,
+    release_hidden_ui_caches, wire_window,
+};
 use tray::{SystemTray, TrayAction};
-use ui_gen::{BackendStatus, MainWindow, Theme};
+use ui_gen::{MainWindow, NavPage, Theme};
+
+/// Manages the lazily-created Slint `MainWindow` on the UI thread so minimizing to the tray
+/// can tear down the window, framebuffer, and widget tree to minimize idle RAM usage.
+struct WindowHost {
+    window: RefCell<Option<MainWindow>>,
+    weak_slot: Arc<Mutex<Option<Weak<MainWindow>>>>,
+    teardown_timer: RefCell<Option<Timer>>,
+    trim_timer: RefCell<Option<Timer>>,
+    shutdown_timer: RefCell<Option<Timer>>,
+    cmd_tx: mpsc::UnboundedSender<Command>,
+    exe_path: PathBuf,
+    shared: Arc<Mutex<SharedUiState>>,
+    tray: Arc<Mutex<Option<SystemTray>>>,
+}
+
+impl WindowHost {
+    fn has_active_tray(&self) -> bool {
+        self.tray
+            .lock()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(SystemTray::is_active))
+    }
+
+    fn cancel_background_timers(&self) {
+        *self.teardown_timer.borrow_mut() = None;
+        *self.trim_timer.borrow_mut() = None;
+    }
+
+    fn schedule_memory_trim(self: &Rc<Self>, delay: Duration) {
+        let timer = Timer::default();
+        timer.start(TimerMode::SingleShot, delay, || {
+            platform::trim_process_memory();
+        });
+        *self.trim_timer.borrow_mut() = Some(timer);
+    }
+
+    fn show_window(
+        self: &Rc<Self>,
+        open_new_task: bool,
+        prefill_urls: Option<String>,
+    ) -> Result<(), slint::PlatformError> {
+        self.cancel_background_timers();
+
+        if let Some(win) = self.window.borrow().as_ref() {
+            restore_window(win);
+            apply_new_task_request(win, open_new_task, prefill_urls);
+            return Ok(());
+        }
+
+        let win = MainWindow::new()?;
+        let (prefs, cached_sys_dark) = {
+            let g = self
+                .shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (g.prefs.clone(), g.system_dark)
+        };
+
+        // Slint requires `select_bundled_translation` to run after creating a component.
+        apply_bundled_language(prefs.language);
+
+        win.window().set_size(WindowSize::Logical(LogicalSize {
+            width: prefs.window_width as f32,
+            height: prefs.window_height as f32,
+        }));
+
+        // Snapshot system dark preference once before applying any manual override.
+        let system_dark = match cached_sys_dark {
+            Some(dark) => dark,
+            None => {
+                let detected = win.global::<Theme>().get_dark();
+                let mut g = self
+                    .shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.system_dark = Some(detected);
+                detected
+            }
+        };
+        win.global::<Theme>().set_system_dark(system_dark);
+
+        let theme_idx = match prefs.theme {
+            ThemeMode::System => 0,
+            ThemeMode::Light => 1,
+            ThemeMode::Dark => 2,
+        };
+        win.set_theme_index(theme_idx);
+        win.invoke_apply_color_scheme(theme_idx);
+
+        let lang_idx = match prefs.language {
+            Lang::ZhTw => 0,
+            Lang::En => 1,
+        };
+        win.set_lang_index(lang_idx);
+
+        wire_window(
+            &win,
+            self.cmd_tx.clone(),
+            self.exe_path.clone(),
+            Arc::clone(&self.shared),
+            Arc::clone(&self.tray),
+        );
+        hydrate_window_from_state(&win, &self.shared);
+
+        // Intercept window close: tear down to system tray or perform graceful shutdown.
+        {
+            let host = Rc::clone(self);
+            win.window().on_close_requested(move || {
+                let close_to_tray = host
+                    .shared
+                    .lock()
+                    .ok()
+                    .is_some_and(|g| g.prefs.close_to_tray);
+                if host.has_active_tray() && close_to_tray {
+                    host.hide_to_tray();
+                } else {
+                    host.quit();
+                }
+                CloseRequestResponse::KeepWindowShown
+            });
+        }
+
+        if let Ok(mut slot) = self.weak_slot.lock() {
+            *slot = Some(win.as_weak());
+        }
+
+        let _ = self.cmd_tx.send(Command::SetUiVisible(true));
+        win.show()?;
+        apply_new_task_request(&win, open_new_task, prefill_urls);
+        *self.window.borrow_mut() = Some(win);
+        Ok(())
+    }
+
+    fn hide_to_tray(self: &Rc<Self>) {
+        if let Some(win) = self.window.borrow().as_ref() {
+            persist_window_state(win, &self.shared, &self.cmd_tx);
+            let _ = win.hide();
+        }
+
+        if let Ok(mut slot) = self.weak_slot.lock() {
+            *slot = None;
+        }
+        let _ = self.cmd_tx.send(Command::SetUiVisible(false));
+        release_hidden_ui_caches(&self.shared);
+
+        // Drop `MainWindow` on the next event-loop turn (outside `on_close_requested`) so its
+        // HWND, framebuffer, and widget tree are released, then trim the Windows working set.
+        let host = Rc::clone(self);
+        let teardown = Timer::default();
+        teardown.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(50),
+            move || {
+                let _dropped = host.window.borrow_mut().take();
+                host.schedule_memory_trim(Duration::from_millis(200));
+            },
+        );
+        *self.teardown_timer.borrow_mut() = Some(teardown);
+    }
+
+    fn quit(self: &Rc<Self>) {
+        self.cancel_background_timers();
+        if let Some(win) = self.window.borrow().as_ref() {
+            persist_window_state(win, &self.shared, &self.cmd_tx);
+            let _ = win.hide();
+        }
+        if let Ok(mut slot) = self.weak_slot.lock() {
+            *slot = None;
+        }
+        let _ = self.cmd_tx.send(Command::Shutdown);
+
+        let fallback = Timer::default();
+        fallback.start(TimerMode::SingleShot, Duration::from_secs(8), || {
+            let _ = slint::quit_event_loop();
+        });
+        *self.shutdown_timer.borrow_mut() = Some(fallback);
+    }
+}
 
 fn main() {
     if let Err(err) = run_app() {
@@ -72,83 +255,54 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|p| p.is_file())
         .unwrap_or(default_conf_path);
 
-    let window = MainWindow::new()?;
-    // Slint requires `select_bundled_translation` to run after creating the first component.
-    apply_bundled_language(prefs.language);
-
-    // Restore persisted window dimensions.
-    window.window().set_size(WindowSize::Logical(LogicalSize {
-        width: prefs.window_width as f32,
-        height: prefs.window_height as f32,
-    }));
-
-    // Snapshot initial system dark preference before applying any manual override.
-    let initial_dark = window.global::<Theme>().get_dark();
-    window.global::<Theme>().set_system_dark(initial_dark);
-
-    let theme_idx = match prefs.theme {
-        ThemeMode::System => 0,
-        ThemeMode::Light => 1,
-        ThemeMode::Dark => 2,
-    };
-    window.set_theme_index(theme_idx);
-    window.invoke_apply_color_scheme(theme_idx);
-
-    let lang_idx = match prefs.language {
-        Lang::ZhTw => 0,
-        Lang::En => 1,
-    };
-    window.set_lang_index(lang_idx);
-
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let shared_state = Arc::new(Mutex::new(SharedUiState::new(
         prefs.clone(),
         initial_conf_path,
     )));
     let tray_slot: Arc<Mutex<Option<SystemTray>>> = Arc::new(Mutex::new(None));
+    let weak_slot: Arc<Mutex<Option<Weak<MainWindow>>>> = Arc::new(Mutex::new(None));
 
-    // Helper closure invoked for graceful shutdown (from Quit menu or close when minimize-to-tray is off).
-    let shutdown_timer: Rc<RefCell<Option<Timer>>> = Rc::new(RefCell::new(None));
-    let trigger_quit: Rc<dyn Fn()> = {
-        let weak = window.as_weak();
-        let tx = cmd_tx.clone();
-        let state = Arc::clone(&shared_state);
-        let timer_slot = Rc::clone(&shutdown_timer);
-        Rc::new(move || {
-            if let Some(win) = weak.upgrade() {
-                persist_window_size(&win, &state, &tx);
-                let _ = win.hide();
-            }
-            let _ = tx.send(Command::Shutdown);
+    let host = Rc::new(WindowHost {
+        window: RefCell::new(None),
+        weak_slot: Arc::clone(&weak_slot),
+        teardown_timer: RefCell::new(None),
+        trim_timer: RefCell::new(None),
+        shutdown_timer: RefCell::new(None),
+        cmd_tx: cmd_tx.clone(),
+        exe_path,
+        shared: Arc::clone(&shared_state),
+        tray: Arc::clone(&tray_slot),
+    });
 
-            let fallback = Timer::default();
-            fallback.start(TimerMode::SingleShot, Duration::from_secs(8), || {
-                let _ = slint::quit_event_loop();
-            });
-            *timer_slot.borrow_mut() = Some(fallback);
-        })
-    };
+    // Thread-local handle so cross-thread tray callbacks dispatched via `invoke_from_event_loop`
+    // can safely reach the UI-thread `WindowHost` without requiring `Send`.
+    thread_local! {
+        static UI_HOST: RefCell<Option<Rc<WindowHost>>> = const { RefCell::new(None) };
+    }
+    UI_HOST.with(|cell| {
+        *cell.borrow_mut() = Some(Rc::clone(&host));
+    });
 
     // Spawn native Windows system tray icon (if available).
     {
-        let weak = window.as_weak();
         let tx = cmd_tx.clone();
-        let state = Arc::clone(&shared_state);
         let tray_instance = SystemTray::spawn(prefs.language, move |action| {
-            let weak = weak.clone();
             let tx = tx.clone();
-            let state = Arc::clone(&state);
             let _ = slint::invoke_from_event_loop(move || match action {
                 TrayAction::ShowWindow => {
-                    if let Some(win) = weak.upgrade() {
-                        restore_window(&win);
-                    }
+                    UI_HOST.with(|cell| {
+                        if let Some(h) = cell.borrow().as_ref() {
+                            let _ = h.show_window(false, None);
+                        }
+                    });
                 }
                 TrayAction::NewTask => {
-                    if let Some(win) = weak.upgrade() {
-                        restore_window(&win);
-                        win.invoke_open_new_task_dialog();
-                    }
+                    UI_HOST.with(|cell| {
+                        if let Some(h) = cell.borrow().as_ref() {
+                            let _ = h.show_window(true, None);
+                        }
+                    });
                 }
                 TrayAction::ResumeAll => {
                     let _ = tx.send(Command::ResumeAll);
@@ -157,17 +311,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = tx.send(Command::PauseAll);
                 }
                 TrayAction::Quit => {
-                    if let Some(win) = weak.upgrade() {
-                        persist_window_size(&win, &state, &tx);
-                        let _ = win.hide();
-                    }
-                    let _ = tx.send(Command::Shutdown);
-                    let fallback = Timer::default();
-                    fallback.start(TimerMode::SingleShot, Duration::from_secs(8), || {
-                        let _ = slint::quit_event_loop();
+                    UI_HOST.with(|cell| {
+                        if let Some(h) = cell.borrow().as_ref() {
+                            h.quit();
+                        }
                     });
-                    // Leak the one-shot fallback timer intentionally for the final <8s before process exit.
-                    std::mem::forget(fallback);
                 }
             });
         });
@@ -177,16 +325,8 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    wire_window(
-        &window,
-        cmd_tx.clone(),
-        exe_path,
-        Arc::clone(&shared_state),
-        Arc::clone(&tray_slot),
-    );
-
     let sink = SlintUiSink::new(
-        window.as_weak(),
+        Arc::clone(&weak_slot),
         Arc::clone(&shared_state),
         Arc::clone(&tray_slot),
     );
@@ -211,15 +351,19 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     // Background clipboard monitor: when enabled, newly copied download links open New Task automatically.
     let clipboard_timer = Timer::default();
     {
-        let weak = window.as_weak();
+        let host_ref = Rc::clone(&host);
         let state = Arc::clone(&shared_state);
         clipboard_timer.start(TimerMode::Repeated, Duration::from_millis(900), move || {
-            let watch_enabled = state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .prefs
-                .watch_clipboard;
-            if !watch_enabled {
+            let (watch_enabled, backend_connected) = {
+                let g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                (
+                    g.prefs.watch_clipboard,
+                    matches!(g.last_backend, BackendState::Connected { .. }),
+                )
+            };
+            if !watch_enabled || !backend_connected {
                 return;
             }
             let Some(clip) = platform::read_clipboard_text() else {
@@ -242,53 +386,34 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             let Some(urls) = platform::extract_clipboard_download_urls(&clip) else {
                 return;
             };
-            if let Some(win) = weak.upgrade()
-                && win.get_backend_status() == BackendStatus::Connected
-                && !win.get_new_task_open()
-            {
-                restore_window(&win);
-                win.set_new_task_uris_text(SharedString::from(urls));
-                win.set_new_task_open(true);
+            let already_open = host_ref
+                .window
+                .borrow()
+                .as_ref()
+                .is_some_and(MainWindow::get_new_task_open);
+            if !already_open {
+                let _ = host_ref.show_window(true, Some(urls));
             }
         });
     }
 
-    // Intercept window close: either hide to system tray or perform graceful shutdown.
-    {
-        let weak = window.as_weak();
-        let tx = cmd_tx.clone();
-        let state = Arc::clone(&shared_state);
-        let tray_ref = Arc::clone(&tray_slot);
-        let quit_fn = Rc::clone(&trigger_quit);
-        window.window().on_close_requested(move || {
-            let has_active_tray = tray_ref
-                .lock()
-                .ok()
-                .is_some_and(|g| g.as_ref().is_some_and(SystemTray::is_active));
-            let close_to_tray = state.lock().ok().is_some_and(|g| g.prefs.close_to_tray);
-
-            if has_active_tray && close_to_tray {
-                if let Some(win) = weak.upgrade() {
-                    persist_window_size(&win, &state, &tx);
-                    let _ = win.hide();
-                }
-                CloseRequestResponse::KeepWindowShown
-            } else {
-                quit_fn();
-                CloseRequestResponse::KeepWindowShown
-            }
-        });
-    }
-
-    let has_active_tray = tray_slot
-        .lock()
-        .ok()
-        .is_some_and(|g| g.as_ref().is_some_and(SystemTray::is_active));
-    if !(start_minimized && has_active_tray) {
-        window.show()?;
+    if start_minimized && host.has_active_tray() {
+        let _ = cmd_tx.send(Command::SetUiVisible(false));
+        host.schedule_memory_trim(Duration::from_millis(500));
+    } else {
+        host.show_window(false, None)?;
+        host.schedule_memory_trim(Duration::from_millis(1500));
     }
 
     slint::run_event_loop_until_quit()?;
+
+    // Release UI-thread window and thread-local references cleanly before exit.
+    *host.window.borrow_mut() = None;
+    host.cancel_background_timers();
+    *host.shutdown_timer.borrow_mut() = None;
+    UI_HOST.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
 
     // Tear down tray icon before exiting so no ghost icon remains.
     if let Ok(mut guard) = tray_slot.lock()
@@ -303,35 +428,54 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn apply_new_task_request(win: &MainWindow, open_new_task: bool, prefill_urls: Option<String>) {
+    if let Some(urls) = prefill_urls {
+        win.set_new_task_uris_text(SharedString::from(urls));
+        win.set_new_task_open(true);
+    } else if open_new_task {
+        win.invoke_open_new_task_dialog();
+    }
+}
+
 fn restore_window(win: &MainWindow) {
     win.window().set_minimized(false);
     let _ = win.show();
 }
 
-fn persist_window_size(
+fn persist_window_state(
     win: &MainWindow,
     state: &Arc<Mutex<SharedUiState>>,
     tx: &mpsc::UnboundedSender<Command>,
 ) {
+    let page_idx = match win.get_current_page() {
+        NavPage::Downloads => 0,
+        NavPage::Completed => 1,
+        NavPage::Settings => 2,
+    };
     let scale = win.window().scale_factor().max(0.5);
     let phys = win.window().size();
     let logical_w = (phys.width as f32 / scale).round() as u32;
     let logical_h = (phys.height as f32 / scale).round() as u32;
-    if logical_w < 400 || logical_h < 300 {
-        return;
-    }
-    let updated = {
+
+    let maybe_updated = {
         let mut g = state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if g.prefs.window_width == logical_w && g.prefs.window_height == logical_h {
-            return;
+        g.current_page = page_idx;
+        if logical_w < 400
+            || logical_h < 300
+            || (g.prefs.window_width == logical_w && g.prefs.window_height == logical_h)
+        {
+            None
+        } else {
+            g.prefs.window_width = logical_w;
+            g.prefs.window_height = logical_h;
+            Some(g.prefs.clone())
         }
-        g.prefs.window_width = logical_w;
-        g.prefs.window_height = logical_h;
-        g.prefs.clone()
     };
-    let _ = tx.send(Command::SavePrefs(updated));
+    if let Some(updated) = maybe_updated {
+        let _ = tx.send(Command::SavePrefs(updated));
+    }
 }
 
 fn select_renderer() -> Result<(), slint::PlatformError> {
@@ -339,8 +483,11 @@ fn select_renderer() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
 
+    // Prefer Slint's dirty-region software renderer by default to avoid loading ~60-100 MB
+    // of Windows GPU OpenGL ICD driver memory for a lightweight 2D utility UI.
+    // Power users can still opt into OpenGL via `SLINT_BACKEND=winit-femtovg`.
     if slint::BackendSelector::new()
-        .renderer_name("femtovg".into())
+        .renderer_name("software".into())
         .select()
         .is_ok()
     {
@@ -348,6 +495,6 @@ fn select_renderer() -> Result<(), slint::PlatformError> {
     }
 
     slint::BackendSelector::new()
-        .renderer_name("software".into())
+        .renderer_name("femtovg".into())
         .select()
 }

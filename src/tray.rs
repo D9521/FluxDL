@@ -128,6 +128,7 @@ mod imp {
             let thread_state = Arc::clone(&state);
             let handle = thread::Builder::new()
                 .name("fluxdl-tray".into())
+                .stack_size(512 * 1024)
                 .spawn(move || run_tray_loop(thread_state, ready_tx))
                 .ok()?;
 
