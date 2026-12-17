@@ -1,29 +1,39 @@
-//! Bridge between the background controller (`UiEvent` / `Command`), system tray, and Slint `MainWindow`.
+//! Bridge between the background controller (`UiEvent` / `Command`), system tray, taskbar, and Slint `MainWindow`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use fluxdl::app::command::Command;
+use fluxdl::app::command::{Command, TaskOptions};
 use fluxdl::app::event::{
-    BackendState, ConfErrorKind as AppConfErrorKind, GlobalView, Notice, SyncState,
-    TaskKind as AppTaskKind, TaskState as AppTaskState, TaskView, UiEvent, UiSink,
+    BackendState, GlobalView, SyncState, TaskView, UiEvent, UiSink, UpdateStatus as AppUpdateStatus,
 };
-use fluxdl::app::prefs::{AfterAllDone, Lang, ThemeMode, UiPrefs};
-use fluxdl::config_sync::schema::{
-    FILE_ALLOCATION_VALUES, LOG_LEVEL_VALUES, find_ui_setting, validate,
-};
+use fluxdl::app::prefs::{AfterAllDone, Lang, ThemeMode, UiPrefs, UpdateMode};
+use fluxdl::app::updater::CURRENT_VERSION;
+use fluxdl::config_sync::schema::{find_ui_setting, validate};
 use fluxdl::platform;
 use fluxdl::process_manager::generate_secret;
 use fluxdl::view::diff::{DiffPlan, plan};
+use fluxdl::view::filter::{
+    TaskSortBy, TaskStatusFilter, count_download_statuses, filter_and_sort_downloads,
+    filter_by_query,
+};
+use fluxdl::view::settings_search::search_settings;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::tray::SystemTray;
+use crate::bridge_sync::{
+    ModelUpdate, apply_backend_to_window, apply_launch_payload, apply_model_update,
+    apply_notice_toast, apply_settings_to_window, apply_sync_to_window,
+    apply_update_status_to_window, set_recent_dirs_model, set_settings_search_results,
+    to_slint_detail, to_slint_file_row,
+};
+use crate::single_instance::LaunchPayload;
+use crate::taskbar::{self, compute_taskbar_progress};
+use crate::tray::{SystemTray, format_tray_tooltip};
 use crate::ui_gen::{
-    BackendStatus, ConfErrorKind, MainWindow, NavPage, NoticeKind, SyncStatus, TaskKind,
-    TaskRowData, TaskState,
+    MainWindow, NavPage, NoticeKind, RecentDirItem, SettingSearchHit, TaskFileRowData, TaskRowData,
 };
 
 /// Shared runtime UI state synchronized between callbacks, event sink, and tray actions.
@@ -32,6 +42,9 @@ pub struct SharedUiState {
     pub active_conf_path: PathBuf,
     pub conf_is_custom: bool,
     pub search_query: String,
+    pub status_filter: TaskStatusFilter,
+    pub sort_by: TaskSortBy,
+    pub settings_search_query: String,
     /// Last active navigation page index (`0=downloads`, `1=completed`, `2=settings`).
     pub current_page: u8,
     pub last_seen_clipboard: Option<String>,
@@ -43,12 +56,20 @@ pub struct SharedUiState {
     pub last_backend: BackendState,
     pub last_settings: BTreeMap<&'static str, String>,
     pub last_sync: SyncState,
+    pub last_update: AppUpdateStatus,
+    pub startup_update_checked: bool,
+    pub updating_trackers: bool,
     pub shutdown_pending: bool,
     pub system_dark: Option<bool>,
+    pub pending_launch_payload: Option<LaunchPayload>,
 }
 
 impl SharedUiState {
-    pub fn new(initial_prefs: UiPrefs, initial_conf: PathBuf) -> Self {
+    pub fn new(
+        initial_prefs: UiPrefs,
+        initial_conf: PathBuf,
+        initial_payload: Option<LaunchPayload>,
+    ) -> Self {
         let conf_is_custom = initial_prefs.conf_path.is_some();
         let initial_clip = if initial_prefs.watch_clipboard {
             platform::read_clipboard_text()
@@ -60,6 +81,9 @@ impl SharedUiState {
             active_conf_path: initial_conf,
             conf_is_custom,
             search_query: String::new(),
+            status_filter: TaskStatusFilter::All,
+            sort_by: TaskSortBy::Default,
+            settings_search_query: String::new(),
             current_page: 0,
             last_seen_clipboard: initial_clip,
             raw_downloading: Vec::new(),
@@ -70,8 +94,12 @@ impl SharedUiState {
             last_backend: BackendState::Starting,
             last_settings: BTreeMap::new(),
             last_sync: SyncState::Synced,
+            last_update: AppUpdateStatus::Idle,
+            startup_update_checked: false,
+            updating_trackers: false,
             shutdown_pending: false,
             system_dark: None,
+            pending_launch_payload: initial_payload,
         }
     }
 }
@@ -87,11 +115,18 @@ pub fn release_hidden_ui_caches(shared: &Arc<Mutex<SharedUiState>>) {
     guard.shown_completed = Vec::new();
 }
 
+/// Pre-fills `NewTaskDialog` with URLs and/or a `.torrent` path and opens it.
+pub fn apply_launch_payload_to_window(win: &MainWindow, payload: &LaunchPayload) {
+    apply_launch_payload(win, payload);
+}
+
 /// Event sink forwarding [`UiEvent`] safely onto the Slint UI event loop via a replaceable `Weak`.
 pub struct SlintUiSink {
     weak_slot: Arc<Mutex<Option<Weak<MainWindow>>>>,
     shared: Arc<Mutex<SharedUiState>>,
     tray: Arc<Mutex<Option<SystemTray>>>,
+    cmd_tx: UnboundedSender<Command>,
+    on_restart_for_update: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl SlintUiSink {
@@ -99,11 +134,15 @@ impl SlintUiSink {
         weak_slot: Arc<Mutex<Option<Weak<MainWindow>>>>,
         shared: Arc<Mutex<SharedUiState>>,
         tray: Arc<Mutex<Option<SystemTray>>>,
+        cmd_tx: UnboundedSender<Command>,
+        on_restart_for_update: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
             weak_slot,
             shared,
             tray,
+            cmd_tx,
+            on_restart_for_update,
         }
     }
 
@@ -115,21 +154,13 @@ impl SlintUiSink {
     }
 }
 
-enum ModelUpdate {
-    Rebuild(Vec<TaskView>),
-    Patch(Vec<(usize, TaskView)>),
-}
-
-fn filter_tasks(tasks: &[TaskView], query: &str) -> Vec<TaskView> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return tasks.to_vec();
+fn update_tray_tooltip(tray: &Arc<Mutex<Option<SystemTray>>>, lang: Lang, stat: &GlobalView) {
+    if let Ok(guard) = tray.lock()
+        && let Some(tr) = guard.as_ref()
+    {
+        let tip = format_tray_tooltip(lang, &stat.down_speed, stat.num_active);
+        tr.set_tooltip(&tip);
     }
-    tasks
-        .iter()
-        .filter(|t| t.name.to_lowercase().contains(&q))
-        .cloned()
-        .collect()
 }
 
 fn compute_model_update(prev: &mut Vec<TaskView>, next: Vec<TaskView>) -> ModelUpdate {
@@ -155,12 +186,15 @@ impl UiSink for SlintUiSink {
                 downloading,
                 completed,
             } => {
-                let total_dl = downloading.len().min(i32::MAX as usize) as i32;
+                let counts = count_download_statuses(&downloading);
+                let total_dl = counts.all.min(i32::MAX as usize) as i32;
                 let total_comp = completed.len().min(i32::MAX as usize) as i32;
-                let Some(weak) = self.current_weak() else {
-                    return;
-                };
-                let (dl_update, comp_update) = {
+                let active_dl = counts.active.min(i32::MAX as usize) as i32;
+                let paused_dl = counts.paused.min(i32::MAX as usize) as i32;
+                let failed_dl = counts.error.min(i32::MAX as usize) as i32;
+                let taskbar_state = compute_taskbar_progress(&downloading);
+
+                let (lang, dl_update, comp_update) = {
                     let mut guard = self
                         .shared
                         .lock()
@@ -168,13 +202,23 @@ impl UiSink for SlintUiSink {
                     guard.last_stat = stat.clone();
                     guard.raw_downloading = downloading;
                     guard.raw_completed = completed;
-                    let filtered_dl = filter_tasks(&guard.raw_downloading, &guard.search_query);
-                    let filtered_comp = filter_tasks(&guard.raw_completed, &guard.search_query);
+                    let filtered_dl = filter_and_sort_downloads(
+                        &guard.raw_downloading,
+                        &guard.search_query,
+                        guard.status_filter,
+                        guard.sort_by,
+                    );
+                    let filtered_comp = filter_by_query(&guard.raw_completed, &guard.search_query);
                     let dl = compute_model_update(&mut guard.shown_downloading, filtered_dl);
                     let comp = compute_model_update(&mut guard.shown_completed, filtered_comp);
-                    (dl, comp)
+                    (guard.prefs.language, dl, comp)
                 };
 
+                update_tray_tooltip(&self.tray, lang, &stat);
+
+                let Some(weak) = self.current_weak() else {
+                    return;
+                };
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(win) = weak.upgrade() else {
                         return;
@@ -184,18 +228,132 @@ impl UiSink for SlintUiSink {
                     win.set_active_count(stat.num_active.min(i32::MAX as u64) as i32);
                     win.set_total_downloading_count(total_dl);
                     win.set_total_completed_count(total_comp);
+                    win.set_count_active_downloads(active_dl);
+                    win.set_count_paused_downloads(paused_dl);
+                    win.set_count_failed_downloads(failed_dl);
 
                     apply_model_update(win.get_downloading_tasks(), dl_update);
                     apply_model_update(win.get_completed_tasks(), comp_update);
+                    taskbar::update_ui_thread(taskbar_state);
                 });
             }
-            UiEvent::Backend(state) => {
+            UiEvent::TrayStat(stat) => {
+                let lang = {
+                    let mut guard = self
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.last_stat = stat.clone();
+                    guard.prefs.language
+                };
+                update_tray_tooltip(&self.tray, lang, &stat);
+            }
+            UiEvent::TaskDetail(detail) => {
+                let Some(weak) = self.current_weak() else {
+                    return;
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(win) = weak.upgrade() else {
+                        return;
+                    };
+                    if !win.get_task_detail_open()
+                        || win.get_task_detail_data().gid.as_str() != detail.gid
+                    {
+                        return;
+                    }
+                    win.set_task_detail_data(to_slint_detail(&detail));
+                    if !win.get_task_detail_selection_dirty()
+                        && let Some(vec_model) = win
+                            .get_task_detail_files()
+                            .as_any()
+                            .downcast_ref::<VecModel<TaskFileRowData>>()
+                    {
+                        let rows: Vec<TaskFileRowData> =
+                            detail.files.iter().map(to_slint_file_row).collect();
+                        vec_model.set_vec(rows);
+                    }
+                });
+            }
+            UiEvent::TaskDetailFailed { gid } => {
+                let Some(weak) = self.current_weak() else {
+                    return;
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(win) = weak.upgrade() else {
+                        return;
+                    };
+                    if win.get_task_detail_open() && win.get_task_detail_data().gid.as_str() == gid
+                    {
+                        win.set_task_detail_open(false);
+                    }
+                });
+            }
+            UiEvent::TrackersUpdating(active) => {
                 {
                     let mut guard = self
                         .shared
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.updating_trackers = active;
+                }
+                if let Some(weak) = self.current_weak() {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = weak.upgrade() {
+                            win.set_updating_trackers(active);
+                        }
+                    });
+                }
+            }
+            UiEvent::UpdateState(status) => {
+                {
+                    let mut guard = self
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.last_update = status.clone();
+                }
+                if let Some(weak) = self.current_weak() {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = weak.upgrade() {
+                            apply_update_status_to_window(&win, &status, true);
+                        }
+                    });
+                }
+            }
+            UiEvent::RestartForUpdate => {
+                (self.on_restart_for_update)();
+            }
+            UiEvent::Backend(state) => {
+                let (pending_payload, startup_update_cmd) = {
+                    let mut guard = self
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     guard.last_backend = state.clone();
+                    if matches!(state, BackendState::Connected { .. }) {
+                        let cmd = if !guard.startup_update_checked {
+                            guard.startup_update_checked = true;
+                            match guard.prefs.update_mode {
+                                UpdateMode::Off => None,
+                                UpdateMode::Notify => Some(Command::CheckForUpdates {
+                                    manual: false,
+                                    auto_install: false,
+                                }),
+                                UpdateMode::Auto => Some(Command::CheckForUpdates {
+                                    manual: false,
+                                    auto_install: true,
+                                }),
+                            }
+                        } else {
+                            None
+                        };
+                        (guard.pending_launch_payload.take(), cmd)
+                    } else {
+                        (None, None)
+                    }
+                };
+                if let Some(cmd) = startup_update_cmd {
+                    let _ = self.cmd_tx.send(cmd);
                 }
                 if let Some(weak) = self.current_weak() {
                     let _ = slint::invoke_from_event_loop(move || {
@@ -203,6 +361,9 @@ impl UiSink for SlintUiSink {
                             return;
                         };
                         apply_backend_to_window(&win, &state, true);
+                        if let Some(payload) = pending_payload {
+                            apply_launch_payload(&win, &payload);
+                        }
                     });
                 }
             }
@@ -347,82 +508,8 @@ impl UiSink for SlintUiSink {
                     return;
                 };
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(win) = weak.upgrade() else {
-                        return;
-                    };
-                    match notice {
-                        Notice::TaskAdded => {
-                            win.invoke_show_toast(NoticeKind::TaskAdded, SharedString::new(), 0);
-                        }
-                        Notice::TaskRetried => {
-                            win.invoke_show_toast(NoticeKind::TaskRetried, SharedString::new(), 0);
-                        }
-                        Notice::CompletedCleared => {
-                            win.invoke_show_toast(
-                                NoticeKind::CompletedCleared,
-                                SharedString::new(),
-                                0,
-                            );
-                        }
-                        Notice::Copied => {
-                            win.invoke_show_toast(NoticeKind::Copied, SharedString::new(), 0);
-                        }
-                        Notice::AddFailed { detail } => {
-                            win.invoke_show_toast(
-                                NoticeKind::AddFailed,
-                                SharedString::from(first_line_summary(&detail)),
-                                0,
-                            );
-                        }
-                        Notice::DeleteFilesFailed { count } => {
-                            win.invoke_show_toast(
-                                NoticeKind::DeleteFilesFailed,
-                                SharedString::new(),
-                                count.min(i32::MAX as usize) as i32,
-                            );
-                        }
-                        Notice::ConfigReloaded => {
-                            win.invoke_show_toast(
-                                NoticeKind::ConfigReloaded,
-                                SharedString::new(),
-                                0,
-                            );
-                        }
-                        Notice::ConfPathSwitched => {
-                            win.invoke_show_toast(
-                                NoticeKind::ConfPathSwitched,
-                                SharedString::new(),
-                                0,
-                            );
-                        }
-                        Notice::InvalidSetting { key } => {
-                            win.invoke_show_toast(
-                                NoticeKind::InvalidSetting,
-                                SharedString::from(key),
-                                0,
-                            );
-                        }
-                        Notice::SleepTriggered => {
-                            win.invoke_show_toast(
-                                NoticeKind::SleepTriggered,
-                                SharedString::new(),
-                                0,
-                            );
-                        }
-                        Notice::ShutdownScheduled => {
-                            win.invoke_show_toast(
-                                NoticeKind::ShutdownScheduled,
-                                SharedString::new(),
-                                0,
-                            );
-                        }
-                        Notice::ShutdownCancelled => {
-                            win.invoke_show_toast(
-                                NoticeKind::ShutdownCancelled,
-                                SharedString::new(),
-                                0,
-                            );
-                        }
+                    if let Some(win) = weak.upgrade() {
+                        apply_notice_toast(&win, notice);
                     }
                 });
             }
@@ -443,10 +530,15 @@ pub fn wire_window(
     shared: Arc<Mutex<SharedUiState>>,
     tray: Arc<Mutex<Option<SystemTray>>>,
 ) {
-    let dl_model = Rc::new(VecModel::<TaskRowData>::default());
-    let comp_model = Rc::new(VecModel::<TaskRowData>::default());
-    window.set_downloading_tasks(ModelRc::from(dl_model));
-    window.set_completed_tasks(ModelRc::from(comp_model));
+    window.set_downloading_tasks(ModelRc::from(Rc::new(VecModel::<TaskRowData>::default())));
+    window.set_completed_tasks(ModelRc::from(Rc::new(VecModel::<TaskRowData>::default())));
+    window.set_recent_dirs(ModelRc::from(Rc::new(VecModel::<RecentDirItem>::default())));
+    window.set_task_detail_files(ModelRc::from(Rc::new(
+        VecModel::<TaskFileRowData>::default(),
+    )));
+    window.set_settings_search_results(ModelRc::from(Rc::new(
+        VecModel::<SettingSearchHit>::default(),
+    )));
 
     {
         let guard = shared
@@ -462,6 +554,9 @@ pub fn wire_window(
         window.set_pref_watch_clipboard(guard.prefs.watch_clipboard);
         window.set_pref_default_delete_files(guard.prefs.default_delete_files);
         window.set_pref_after_all_done(guard.prefs.after_all_done.to_index());
+        window.set_pref_update_mode(guard.prefs.update_mode.to_index());
+        window.set_current_version(SharedString::from(CURRENT_VERSION));
+        set_recent_dirs_model(window, &guard.prefs.recent_dirs);
     }
     window.set_pref_autostart(platform::is_autostart_enabled());
 
@@ -496,7 +591,7 @@ pub fn wire_window(
         });
     }
 
-    // Live search filtering over cached snapshots.
+    // Live search, status filter, and sort over cached snapshots (U5).
     {
         let weak = window.as_weak();
         let state = Arc::clone(&shared);
@@ -506,8 +601,13 @@ pub fn wire_window(
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 guard.search_query = query.to_string();
-                let filtered_dl = filter_tasks(&guard.raw_downloading, &guard.search_query);
-                let filtered_comp = filter_tasks(&guard.raw_completed, &guard.search_query);
+                let filtered_dl = filter_and_sort_downloads(
+                    &guard.raw_downloading,
+                    &guard.search_query,
+                    guard.status_filter,
+                    guard.sort_by,
+                );
+                let filtered_comp = filter_by_query(&guard.raw_completed, &guard.search_query);
                 let dl = compute_model_update(&mut guard.shown_downloading, filtered_dl);
                 let comp = compute_model_update(&mut guard.shown_completed, filtered_comp);
                 (dl, comp)
@@ -518,18 +618,102 @@ pub fn wire_window(
             }
         });
     }
-
-    // Submit new task (URLs / Magnet and/or .torrent).
     {
+        let weak = window.as_weak();
+        let state = Arc::clone(&shared);
+        window.on_status_filter_changed(move |idx| {
+            let dl_update = {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.status_filter = TaskStatusFilter::from_index(idx);
+                let filtered_dl = filter_and_sort_downloads(
+                    &guard.raw_downloading,
+                    &guard.search_query,
+                    guard.status_filter,
+                    guard.sort_by,
+                );
+                compute_model_update(&mut guard.shown_downloading, filtered_dl)
+            };
+            if let Some(win) = weak.upgrade() {
+                apply_model_update(win.get_downloading_tasks(), dl_update);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(&shared);
+        window.on_sort_by_changed(move |idx| {
+            let dl_update = {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.sort_by = TaskSortBy::from_index(idx);
+                let filtered_dl = filter_and_sort_downloads(
+                    &guard.raw_downloading,
+                    &guard.search_query,
+                    guard.status_filter,
+                    guard.sort_by,
+                );
+                compute_model_update(&mut guard.shown_downloading, filtered_dl)
+            };
+            if let Some(win) = weak.upgrade() {
+                apply_model_update(win.get_downloading_tasks(), dl_update);
+            }
+        });
+    }
+
+    // U14: Bilingual live settings keyword search.
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(&shared);
+        window.on_settings_search_changed(move |query| {
+            let lang = {
+                let mut guard = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.settings_search_query = query.to_string();
+                guard.prefs.language
+            };
+            let hits = search_settings(query.as_str(), lang, 8);
+            if let Some(win) = weak.upgrade() {
+                set_settings_search_results(&win, hits);
+            }
+        });
+    }
+
+    // Submit new task (URLs / Magnet and/or .torrent) with U1 advanced options & U2 recent dirs.
+    {
+        let weak = window.as_weak();
         let tx = cmd_tx.clone();
-        window.on_submit_new_task(move |uris_text, torrent_path, save_dir| {
-            let dir = {
-                let trimmed = save_dir.as_str().trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.to_string())
+        let state = Arc::clone(&shared);
+        window.on_submit_new_task(move |uris_text, torrent_path, save_dir, raw_opts| {
+            let dir = non_empty_trimmed(save_dir.as_str());
+            if let Some(ref d) = dir {
+                let maybe_prefs = {
+                    let mut guard = state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if guard.prefs.record_recent_dir(d) {
+                        Some(guard.prefs.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(updated) = maybe_prefs {
+                    if let Some(win) = weak.upgrade() {
+                        set_recent_dirs_model(&win, &updated.recent_dirs);
+                    }
+                    let _ = tx.send(Command::SavePrefs(updated));
                 }
+            }
+
+            let options = TaskOptions {
+                out: non_empty_trimmed(raw_opts.out_filename.as_str()),
+                referer: non_empty_trimmed(raw_opts.referer.as_str()),
+                cookie: non_empty_trimmed(raw_opts.cookie.as_str()),
+                all_proxy: non_empty_trimmed(raw_opts.proxy.as_str()),
+                max_connection_per_server: non_empty_trimmed(raw_opts.max_conn.as_str()),
             };
 
             let uris: Vec<String> = uris_text
@@ -543,6 +727,7 @@ pub fn wire_window(
                 let _ = tx.send(Command::AddUris {
                     uris,
                     dir: dir.clone(),
+                    options: options.clone(),
                 });
             }
 
@@ -551,6 +736,7 @@ pub fn wire_window(
                 let _ = tx.send(Command::AddTorrent {
                     path: PathBuf::from(t_path),
                     dir,
+                    options,
                 });
             }
         });
@@ -635,7 +821,7 @@ pub fn wire_window(
         });
     }
 
-    // Task operations.
+    // Task operations (including U4, U6, U7, U8, U11).
     {
         let tx = cmd_tx.clone();
         window.on_pause_task(move |gid| {
@@ -652,6 +838,100 @@ pub fn wire_window(
         let tx = cmd_tx.clone();
         window.on_retry_task(move |gid| {
             let _ = tx.send(Command::Retry(gid.into()));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_retry_all_failed(move || {
+            let _ = tx.send(Command::RetryAllFailed);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_clear_failed(move || {
+            let _ = tx.send(Command::ClearFailed);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_prioritize_task(move |gid| {
+            let _ = tx.send(Command::PrioritizeTask(gid.into()));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_redownload_task(move |uri, dir| {
+            let trimmed = uri.as_str().trim();
+            if !trimmed.is_empty() {
+                let _ = tx.send(Command::AddUris {
+                    uris: vec![trimmed.to_string()],
+                    dir: non_empty_trimmed(dir.as_str()),
+                    options: TaskOptions::default(),
+                });
+            }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        let weak = window.as_weak();
+        window.on_fetch_task_detail(move |gid| {
+            if let Some(win) = weak.upgrade()
+                && !win.get_task_detail_selection_dirty()
+                && win.get_task_detail_data().gid.as_str() != gid.as_str()
+                && let Some(vec_model) = win
+                    .get_task_detail_files()
+                    .as_any()
+                    .downcast_ref::<VecModel<TaskFileRowData>>()
+            {
+                vec_model.set_vec(Vec::new());
+            }
+            let _ = tx.send(Command::FetchTaskDetail(gid.into()));
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_toggle_file_selection(move |idx| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            let model = win.get_task_detail_files();
+            let Some(vec_model) = model.as_any().downcast_ref::<VecModel<TaskFileRowData>>() else {
+                return;
+            };
+            let i = idx as usize;
+            if let Some(mut row) = vec_model.row_data(i) {
+                row.selected = !row.selected;
+                vec_model.set_row_data(i, row);
+                win.set_task_detail_selection_dirty(true);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let tx = cmd_tx.clone();
+        window.on_apply_file_selection(move |gid| {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            let model = win.get_task_detail_files();
+            let mut selected = Vec::new();
+            for i in 0..model.row_count() {
+                if let Some(row) = model.row_data(i)
+                    && row.selected
+                    && row.index > 0
+                {
+                    selected.push(row.index as u64);
+                }
+            }
+            if selected.is_empty() {
+                win.invoke_show_toast(NoticeKind::FileSelectionEmpty, SharedString::new(), 0);
+                return;
+            }
+            win.set_task_detail_selection_dirty(false);
+            let _ = tx.send(Command::SelectTaskFiles {
+                gid: gid.into(),
+                selected_indices: selected,
+            });
         });
     }
     {
@@ -682,7 +962,7 @@ pub fn wire_window(
         });
     }
 
-    // Copy text to clipboard (RPC endpoint, RPC secret, task link).
+    // Copy text to clipboard (RPC endpoint, RPC secret, task link, local path, error report).
     {
         let weak = window.as_weak();
         let state = Arc::clone(&shared);
@@ -702,13 +982,36 @@ pub fn wire_window(
         });
     }
 
-    // OS file / folder openers.
-    window.on_open_file(|path| {
-        let p = path.as_str().trim();
-        if !p.is_empty() {
-            let _ = platform::open_path(Path::new(p));
-        }
-    });
+    // OS file / folder openers (U11: explicit toast when completed file is missing).
+    {
+        let weak = window.as_weak();
+        window.on_open_file(move |path| {
+            let p = path.as_str().trim();
+            if p.is_empty() {
+                return;
+            }
+            let target = Path::new(p);
+            if !target.exists() {
+                if let Some(win) = weak.upgrade() {
+                    win.invoke_show_toast(NoticeKind::FileNotFound, SharedString::new(), 0);
+                }
+                return;
+            }
+            if let Err(err) = platform::open_path(target)
+                && let Some(win) = weak.upgrade()
+            {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    win.invoke_show_toast(NoticeKind::FileNotFound, SharedString::new(), 0);
+                } else {
+                    win.invoke_show_toast(
+                        NoticeKind::ActionFailed,
+                        SharedString::from(err.to_string()),
+                        0,
+                    );
+                }
+            }
+        });
+    }
     window.on_reveal_folder(|path, dir| {
         let p = path.as_str().trim();
         let d = dir.as_str().trim();
@@ -723,7 +1026,7 @@ pub fn wire_window(
         }
     });
 
-    // Settings updates.
+    // Settings updates & U9 quick throttle + U15 ecosystem helpers.
     {
         let tx = cmd_tx.clone();
         window.on_apply_setting(move |key, val| {
@@ -751,6 +1054,20 @@ pub fn wire_window(
         });
     }
     {
+        let weak = window.as_weak();
+        let tx = cmd_tx.clone();
+        window.on_quick_set_down_limit(move |limit| {
+            let val = limit.as_str().trim().to_string();
+            let _ = tx.send(Command::ApplySetting {
+                key: "max-overall-download-limit".to_string(),
+                value: Some(val.clone()),
+            });
+            if let Some(win) = weak.upgrade() {
+                win.invoke_show_toast(NoticeKind::SpeedLimitChanged, SharedString::from(val), 0);
+            }
+        });
+    }
+    {
         let tx = cmd_tx.clone();
         window.on_generate_rpc_secret(move || {
             if let Ok(full_hex) = generate_secret() {
@@ -760,6 +1077,18 @@ pub fn wire_window(
                     value: Some(token),
                 });
             }
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_enable_browser_integration(move || {
+            let _ = tx.send(Command::EnableBrowserIntegration);
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_update_public_trackers(move || {
+            let _ = tx.send(Command::UpdatePublicTrackers);
         });
     }
 
@@ -867,6 +1196,36 @@ pub fn wire_window(
         });
     }
     {
+        let tx = cmd_tx.clone();
+        let state = Arc::clone(&shared);
+        window.on_set_update_mode(move |idx| {
+            let mode = UpdateMode::from_index(idx);
+            let updated = {
+                let mut g = state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                g.prefs.update_mode = mode;
+                g.prefs.clone()
+            };
+            let _ = tx.send(Command::SavePrefs(updated));
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_check_for_updates(move || {
+            let _ = tx.send(Command::CheckForUpdates {
+                manual: true,
+                auto_install: false,
+            });
+        });
+    }
+    {
+        let tx = cmd_tx.clone();
+        window.on_install_update(move || {
+            let _ = tx.send(Command::InstallUpdate);
+        });
+    }
+    {
         let weak = window.as_weak();
         let state = Arc::clone(&shared);
         window.on_cancel_shutdown(move || {
@@ -905,24 +1264,36 @@ pub fn wire_window(
         });
     }
     {
+        let weak = window.as_weak();
         let tx = cmd_tx.clone();
         let state = Arc::clone(&shared);
         let tray_ref = Arc::clone(&tray);
         window.on_set_language(move |idx| {
             let lang = if idx == 1 { Lang::En } else { Lang::ZhTw };
             apply_bundled_language(lang);
-            if let Ok(t) = tray_ref.lock()
-                && let Some(tr) = t.as_ref()
-            {
-                tr.set_language(lang);
-            }
-            let updated = {
+            let (updated, stat, settings_q) = {
                 let mut g = state
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 g.prefs.language = lang;
-                g.prefs.clone()
+                (
+                    g.prefs.clone(),
+                    g.last_stat.clone(),
+                    g.settings_search_query.clone(),
+                )
             };
+            if let Ok(t) = tray_ref.lock()
+                && let Some(tr) = t.as_ref()
+            {
+                tr.set_language(lang);
+                let tip = format_tray_tooltip(lang, &stat.down_speed, stat.num_active);
+                tr.set_tooltip(&tip);
+            }
+            if !settings_q.is_empty()
+                && let Some(win) = weak.upgrade()
+            {
+                set_settings_search_results(&win, search_settings(&settings_q, lang, 8));
+            }
             let _ = tx.send(Command::SavePrefs(updated));
         });
     }
@@ -1023,39 +1394,59 @@ pub fn hydrate_window_from_state(win: &MainWindow, shared: &Arc<Mutex<SharedUiSt
         backend,
         settings,
         sync,
+        update_state,
         conf_path,
         conf_is_custom,
         search_query,
+        status_filter,
+        sort_by,
         current_page,
         shutdown_pending,
-        total_dl,
+        updating_trackers,
+        counts,
         total_comp,
         dl_rows,
         comp_rows,
+        pending_payload,
     ) = {
         let mut g = shared
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let total_dl = g.raw_downloading.len().min(i32::MAX as usize) as i32;
+        let counts = count_download_statuses(&g.raw_downloading);
         let total_comp = g.raw_completed.len().min(i32::MAX as usize) as i32;
-        let filtered_dl = filter_tasks(&g.raw_downloading, &g.search_query);
-        let filtered_comp = filter_tasks(&g.raw_completed, &g.search_query);
+        let filtered_dl = filter_and_sort_downloads(
+            &g.raw_downloading,
+            &g.search_query,
+            g.status_filter,
+            g.sort_by,
+        );
+        let filtered_comp = filter_by_query(&g.raw_completed, &g.search_query);
         g.shown_downloading = filtered_dl.clone();
         g.shown_completed = filtered_comp.clone();
+        let pending = if matches!(g.last_backend, BackendState::Connected { .. }) {
+            g.pending_launch_payload.take()
+        } else {
+            None
+        };
         (
             g.last_stat.clone(),
             g.last_backend.clone(),
             g.last_settings.clone(),
             g.last_sync.clone(),
+            g.last_update.clone(),
             g.active_conf_path.clone(),
             g.conf_is_custom,
             g.search_query.clone(),
+            g.status_filter,
+            g.sort_by,
             g.current_page,
             g.shutdown_pending,
-            total_dl,
+            g.updating_trackers,
+            counts,
             total_comp,
             filtered_dl,
             filtered_comp,
+            pending,
         )
     };
 
@@ -1065,13 +1456,19 @@ pub fn hydrate_window_from_state(win: &MainWindow, shared: &Arc<Mutex<SharedUiSt
         _ => NavPage::Downloads,
     });
     win.set_search_query(SharedString::from(search_query));
+    win.set_download_status_filter(status_filter.to_index());
+    win.set_download_sort_by(sort_by.to_index());
     win.set_conf_path(SharedString::from(conf_path.to_string_lossy().as_ref()));
     win.set_conf_is_custom(conf_is_custom);
     win.set_shutdown_pending(shutdown_pending);
+    win.set_updating_trackers(updating_trackers);
     win.set_down_speed(SharedString::from(stat.down_speed));
     win.set_up_speed(SharedString::from(stat.up_speed));
     win.set_active_count(stat.num_active.min(i32::MAX as u64) as i32);
-    win.set_total_downloading_count(total_dl);
+    win.set_total_downloading_count(counts.all.min(i32::MAX as usize) as i32);
+    win.set_count_active_downloads(counts.active.min(i32::MAX as usize) as i32);
+    win.set_count_paused_downloads(counts.paused.min(i32::MAX as usize) as i32);
+    win.set_count_failed_downloads(counts.error.min(i32::MAX as usize) as i32);
     win.set_total_completed_count(total_comp);
 
     apply_backend_to_window(win, &backend, false);
@@ -1079,88 +1476,12 @@ pub fn hydrate_window_from_state(win: &MainWindow, shared: &Arc<Mutex<SharedUiSt
         apply_settings_to_window(win, &settings);
     }
     apply_sync_to_window(win, &sync, false);
+    apply_update_status_to_window(win, &update_state, false);
     apply_model_update(win.get_downloading_tasks(), ModelUpdate::Rebuild(dl_rows));
     apply_model_update(win.get_completed_tasks(), ModelUpdate::Rebuild(comp_rows));
-}
 
-fn apply_backend_to_window(win: &MainWindow, state: &BackendState, reset_banner: bool) {
-    match state {
-        BackendState::Starting => {
-            win.set_backend_status(BackendStatus::Starting);
-            win.set_backend_detail(SharedString::new());
-            win.set_active_rpc_endpoint(SharedString::new());
-        }
-        BackendState::Connected { version, rpc_port } => {
-            win.set_backend_status(BackendStatus::Connected);
-            win.set_aria2_version(SharedString::from(version.as_str()));
-            win.set_backend_detail(SharedString::new());
-            win.set_active_rpc_endpoint(SharedString::from(format!(
-                "http://127.0.0.1:{rpc_port}/jsonrpc"
-            )));
-            if reset_banner {
-                win.set_banner_dismissed(false);
-            }
-        }
-        BackendState::NotFound => {
-            win.set_backend_status(BackendStatus::NotFound);
-            win.set_backend_detail(SharedString::new());
-            win.set_active_rpc_endpoint(SharedString::new());
-            if reset_banner {
-                win.set_banner_dismissed(false);
-            }
-        }
-        BackendState::StartFailed { detail } => {
-            win.set_backend_status(BackendStatus::StartFailed);
-            win.set_backend_detail(SharedString::from(first_line_summary(detail)));
-            win.set_active_rpc_endpoint(SharedString::new());
-            if reset_banner {
-                win.set_banner_dismissed(false);
-            }
-        }
-        BackendState::Disconnected => {
-            win.set_backend_status(BackendStatus::Disconnected);
-            win.set_backend_detail(SharedString::new());
-            win.set_active_rpc_endpoint(SharedString::new());
-            if reset_banner {
-                win.set_banner_dismissed(false);
-            }
-        }
-        BackendState::Restarting => {
-            win.set_backend_status(BackendStatus::Restarting);
-            win.set_backend_detail(SharedString::new());
-            win.set_active_rpc_endpoint(SharedString::new());
-        }
-    }
-}
-
-fn apply_sync_to_window(win: &MainWindow, state: &SyncState, reset_banner: bool) {
-    match state {
-        SyncState::Synced => {
-            win.set_sync_status(SyncStatus::Synced);
-            win.set_restart_keys(SharedString::new());
-            win.set_conf_error_line(0);
-            win.set_conf_error_kind(ConfErrorKind::None);
-            win.set_conf_error_key(SharedString::new());
-        }
-        SyncState::Saving => {
-            win.set_sync_status(SyncStatus::Saving);
-        }
-        SyncState::RestartRequired(keys) => {
-            win.set_sync_status(SyncStatus::RestartRequired);
-            win.set_restart_keys(SharedString::from(keys.join(", ")));
-        }
-        SyncState::ConfError { line, kind, key } => {
-            win.set_sync_status(SyncStatus::ConfError);
-            win.set_conf_error_line((*line).min(i32::MAX as usize) as i32);
-            win.set_conf_error_kind(map_conf_error_kind(*kind));
-            win.set_conf_error_key(SharedString::from(key.as_str()));
-            if reset_banner {
-                win.set_banner_dismissed(false);
-            }
-        }
-        SyncState::BackendPending => {
-            win.set_sync_status(SyncStatus::BackendPending);
-        }
+    if let Some(payload) = pending_payload {
+        apply_launch_payload(win, &payload);
     }
 }
 
@@ -1173,208 +1494,11 @@ pub fn apply_bundled_language(lang: Lang) {
     let _ = slint::select_bundled_translation(code);
 }
 
-fn apply_model_update(model: ModelRc<TaskRowData>, update: ModelUpdate) {
-    let Some(vec_model) = model.as_any().downcast_ref::<VecModel<TaskRowData>>() else {
-        return;
-    };
-    match update {
-        ModelUpdate::Rebuild(rows) => {
-            let mapped: Vec<TaskRowData> = rows.into_iter().map(to_slint_row).collect();
-            vec_model.set_vec(mapped);
-        }
-        ModelUpdate::Patch(patches) => {
-            for (idx, row) in patches {
-                if idx < vec_model.row_count() {
-                    vec_model.set_row_data(idx, to_slint_row(row));
-                }
-            }
-        }
-    }
-}
-
-fn to_slint_row(v: TaskView) -> TaskRowData {
-    TaskRowData {
-        gid: SharedString::from(v.gid),
-        name: SharedString::from(v.name),
-        state: match v.state {
-            AppTaskState::Active => TaskState::Active,
-            AppTaskState::Waiting => TaskState::Waiting,
-            AppTaskState::Paused => TaskState::Paused,
-            AppTaskState::Error => TaskState::Error,
-            AppTaskState::Complete => TaskState::Complete,
-        },
-        progress: v.progress,
-        percent: SharedString::from(v.percent),
-        completed: SharedString::from(v.completed),
-        total: SharedString::from(v.total),
-        speed: SharedString::from(v.speed),
-        eta: SharedString::from(v.eta),
-        kind: match v.kind {
-            AppTaskKind::Http => TaskKind::Http,
-            AppTaskKind::Bt => TaskKind::Bt,
-            AppTaskKind::Magnet => TaskKind::Magnet,
-        },
-        path: SharedString::from(v.path),
-        dir: SharedString::from(v.dir),
-        error_code: SharedString::from(v.error_code),
-        error_message: SharedString::from(v.error_message),
-        primary_uri: SharedString::from(v.primary_uri),
-    }
-}
-
-fn apply_settings_to_window(win: &MainWindow, values: &BTreeMap<&'static str, String>) {
-    if let Some(v) = values.get("dir") {
-        win.set_setting_dir(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values
-        .get("max-concurrent-downloads")
-        .and_then(|s| s.parse().ok())
-    {
-        win.set_setting_max_concurrent(v);
-    }
-    if let Some(v) = values
-        .get("max-connection-per-server")
-        .and_then(|s| s.parse().ok())
-    {
-        win.set_setting_max_conn_per_server(v);
-    }
-    if let Some(v) = values.get("split").and_then(|s| s.parse().ok()) {
-        win.set_setting_split(v);
-    }
-    if let Some(v) = values.get("continue") {
-        win.set_setting_continue(v == "true");
-    }
-    if let Some(v) = values.get("auto-file-renaming") {
-        win.set_setting_auto_rename(v == "true");
-    }
-    if let Some(v) = values.get("allow-overwrite") {
-        win.set_setting_allow_overwrite(v == "true");
-    }
-    if let Some(v) = values.get("file-allocation") {
-        let idx = FILE_ALLOCATION_VALUES
-            .iter()
-            .position(|&opt| opt == v.as_str())
-            .unwrap_or(0) as i32;
-        win.set_setting_file_alloc_index(idx);
-    }
-    if let Some(v) = values.get("disk-cache") {
-        win.set_setting_disk_cache(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("check-integrity") {
-        win.set_setting_check_integrity(v == "true");
-    }
-    if let Some(v) = values.get("max-overall-download-limit") {
-        win.set_setting_down_limit(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("max-overall-upload-limit") {
-        win.set_setting_up_limit(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("max-download-limit") {
-        win.set_setting_task_down_limit(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("max-upload-limit") {
-        win.set_setting_task_up_limit(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("lowest-speed-limit") {
-        win.set_setting_lowest_speed(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("all-proxy") {
-        win.set_setting_proxy(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("no-proxy") {
-        win.set_setting_no_proxy(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("user-agent") {
-        win.set_setting_user_agent(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("timeout").and_then(|s| s.parse().ok()) {
-        win.set_setting_timeout(v);
-    }
-    if let Some(v) = values.get("max-tries").and_then(|s| s.parse().ok()) {
-        win.set_setting_max_tries(v);
-    }
-    if let Some(v) = values.get("retry-wait").and_then(|s| s.parse().ok()) {
-        win.set_setting_retry_wait(v);
-    }
-    if let Some(v) = values.get("seed-ratio") {
-        win.set_setting_seed_ratio(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("seed-time").and_then(|s| s.parse().ok()) {
-        win.set_setting_seed_time(v);
-    }
-    if let Some(v) = values.get("enable-dht") {
-        win.set_setting_enable_dht(v == "true");
-    }
-    if let Some(v) = values.get("enable-peer-exchange") {
-        win.set_setting_enable_pex(v == "true");
-    }
-    if let Some(v) = values.get("bt-enable-lpd") {
-        win.set_setting_enable_lpd(v == "true");
-    }
-    if let Some(v) = values.get("bt-max-peers").and_then(|s| s.parse().ok()) {
-        win.set_setting_bt_max_peers(v);
-    }
-    if let Some(v) = values.get("listen-port") {
-        win.set_setting_listen_port(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("bt-save-metadata") {
-        win.set_setting_bt_save_metadata(v == "true");
-    }
-    if let Some(v) = values.get("bt-force-encryption") {
-        win.set_setting_bt_force_encryption(v == "true");
-    }
-    if let Some(v) = values.get("bt-tracker") {
-        win.set_setting_bt_tracker(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("rpc-listen-port") {
-        win.set_setting_rpc_port(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("rpc-secret") {
-        win.set_setting_rpc_secret(SharedString::from(v.as_str()));
-    }
-    if let Some(v) = values.get("rpc-allow-origin-all") {
-        win.set_setting_rpc_allow_origin(v == "true");
-    }
-    if let Some(v) = values.get("rpc-listen-all") {
-        win.set_setting_rpc_listen_all(v == "true");
-    }
-    if let Some(v) = values
-        .get("save-session-interval")
-        .and_then(|s| s.parse().ok())
-    {
-        win.set_setting_save_session_interval(v);
-    }
-    if let Some(v) = values.get("log-level") {
-        let idx = LOG_LEVEL_VALUES
-            .iter()
-            .position(|&opt| opt == v.as_str())
-            .unwrap_or(3) as i32;
-        win.set_setting_log_level_index(idx);
-    }
-    win.invoke_reset_settings_validation();
-}
-
-fn map_conf_error_kind(kind: AppConfErrorKind) -> ConfErrorKind {
-    match kind {
-        AppConfErrorKind::MissingEquals => ConfErrorKind::MissingEquals,
-        AppConfErrorKind::EmptyKey => ConfErrorKind::EmptyKey,
-        AppConfErrorKind::IndentedComment => ConfErrorKind::IndentedComment,
-        AppConfErrorKind::BadValue => ConfErrorKind::BadValue,
-    }
-}
-
-fn first_line_summary(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or(text.trim());
-    let max_chars = 140;
-    if line.chars().count() > max_chars {
-        let mut s: String = line.chars().take(max_chars).collect();
-        s.push('…');
-        s
+fn non_empty_trimmed(s: &str) -> Option<String> {
+    let t = s.trim();
+    if t.is_empty() {
+        None
     } else {
-        line.to_string()
+        Some(t.to_string())
     }
 }

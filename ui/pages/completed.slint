@@ -6,8 +6,11 @@ export component CompletedPage inherits Rectangle {
     in property <[TaskRowData]> tasks;
     in property <bool> is-filtered: false;
     callback open-file(string);
+    callback redownload(string, string);
     callback copy-link(string);
+    callback copy-path(string);
     callback reveal-folder(string, string);
+    callback show-details(TaskRowData);
     callback request-delete(string, string);
 
     background: Theme.bg;
@@ -61,8 +64,11 @@ export component CompletedPage inherits Rectangle {
                 task: item;
                 is-completed-page: true;
                 open-file(path) => { root.open-file(path); }
+                redownload(uri, dir) => { root.redownload(uri, dir); }
                 copy-link(uri) => { root.copy-link(uri); }
+                copy-path(path) => { root.copy-path(path); }
                 reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
+                show-details(t) => { root.show-details(t); }
                 request-delete(gid, name) => { root.request-delete(gid, name); }
             }
         }

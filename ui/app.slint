@@ -4,11 +4,17 @@ import {
     ThemeMode,
     NavPage,
     TaskRowData,
+    TaskDetailData,
+    TaskFileRowData,
+    RecentDirItem,
+    NewTaskOptionsData,
+    SettingSearchHit,
     TaskState,
     TaskKind,
     BackendStatus,
     SyncStatus,
     ConfErrorKind,
+    UpdateStatus,
     NoticeKind,
 } from "theme.slint";
 import { Sidebar } from "components/sidebar.slint";
@@ -17,7 +23,7 @@ import { StatusBar } from "components/status_bar.slint";
 import { GlobalBanner } from "components/banner.slint";
 import { NewTaskDialog } from "components/new_task_dialog.slint";
 import { ConfirmDeleteDialog, ConfirmClearCompletedDialog } from "components/confirm_dialog.slint";
-import { ErrorDetailDialog } from "components/error_detail_dialog.slint";
+import { TaskDetailDialog } from "components/task_detail_dialog.slint";
 import { DownloadsPage } from "pages/downloads.slint";
 import { CompletedPage } from "pages/completed.slint";
 import { SettingsPage } from "pages/settings.slint";
@@ -27,12 +33,58 @@ export {
     ThemeMode,
     NavPage,
     TaskRowData,
+    TaskDetailData,
+    TaskFileRowData,
+    RecentDirItem,
+    NewTaskOptionsData,
+    SettingSearchHit,
     TaskState,
     TaskKind,
     BackendStatus,
     SyncStatus,
     ConfErrorKind,
+    UpdateStatus,
     NoticeKind,
+}
+
+component ThrottlePresetRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 5px;
+    background: active ? Theme.accent-soft
+        : (touch.has-hover ? Theme.surface-hover : transparent);
+    animate background { duration: Theme.anim; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: label;
+            color: active ? Theme.accent : Theme.text;
+            font-size: Theme.fs-xs;
+            font-weight: active ? 600 : 400;
+            vertical-alignment: center;
+        }
+
+        if active: Text {
+            text: "✓";
+            color: Theme.accent;
+            font-size: Theme.fs-xs;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 }
 
 export component MainWindow inherits Window {
@@ -50,6 +102,11 @@ export component MainWindow inherits Window {
     in property <[TaskRowData]> completed-tasks: [];
     in property <int> total-downloading-count: 0;
     in property <int> total-completed-count: 0;
+    in property <int> count-active-downloads: 0;
+    in property <int> count-paused-downloads: 0;
+    in property <int> count-failed-downloads: 0;
+    in-out property <int> download-status-filter: 0;
+    in-out property <int> download-sort-by: 0;
     in-out property <string> search-query: "";
 
     // Status bar
@@ -59,6 +116,7 @@ export component MainWindow inherits Window {
     in property <BackendStatus> backend-status: BackendStatus.starting;
     in property <string> aria2-version: "";
     in property <string> backend-detail: "";
+    property <bool> throttle-menu-open: false;
 
     // Config sync & settings
     in property <string> conf-path: "";
@@ -69,6 +127,12 @@ export component MainWindow inherits Window {
     in property <ConfErrorKind> conf-error-kind: ConfErrorKind.none;
     in property <string> conf-error-key: "";
     in-out property <bool> banner-dismissed: false;
+    in property <string> current-version: "";
+    in-out property <int> pref-update-mode: 1;
+    in property <UpdateStatus> update-status: UpdateStatus.idle;
+    in property <string> update-version: "";
+    in property <string> update-detail: "";
+    in-out property <bool> update-banner-dismissed: false;
 
     in-out property <string> setting-dir: "";
     in-out property <int> setting-max-concurrent: 5;
@@ -101,6 +165,7 @@ export component MainWindow inherits Window {
     in-out property <bool> setting-bt-save-metadata: false;
     in-out property <bool> setting-bt-force-encryption: false;
     in-out property <string> setting-bt-tracker: "";
+    in property <bool> updating-trackers: false;
     in-out property <string> setting-rpc-port: "6800";
     in-out property <string> setting-rpc-secret: "";
     in-out property <bool> setting-rpc-allow-origin: false;
@@ -108,6 +173,11 @@ export component MainWindow inherits Window {
     in property <string> active-rpc-endpoint: "";
     in-out property <int> setting-save-session-interval: 30;
     in-out property <int> setting-log-level-index: 3;
+
+    // Settings search (U14)
+    in-out property <string> settings-search-query: "";
+    in property <[SettingSearchHit]> settings-search-results: [];
+    property <int> settings-search-focus-seq: 0;
 
     // Preferences
     in-out property <int> theme-index: 0;
@@ -121,25 +191,31 @@ export component MainWindow inherits Window {
     in-out property <int> pref-after-all-done: 0;
     in-out property <bool> shutdown-pending: false;
 
-    // Dialog states (accessible by Rust for async file picker & clipboard prefill)
+    // New Task dialog states (U1 + U2 + U3)
     in-out property <bool> new-task-open: false;
     in-out property <string> new-task-uris-text: "";
     in-out property <string> new-task-torrent-path: "";
     in-out property <string> new-task-torrent-name: "";
     in-out property <string> new-task-save-dir: "";
+    in property <[RecentDirItem]> recent-dirs: [];
+    in-out property <bool> new-task-show-advanced: false;
+    in-out property <string> new-task-opt-out: "";
+    in-out property <string> new-task-opt-referer: "";
+    in-out property <string> new-task-opt-cookie: "";
+    in-out property <string> new-task-opt-proxy: "";
+    in-out property <string> new-task-opt-max-conn: "";
+
+    // Task Detail dialog states (U4 + U7)
+    in-out property <bool> task-detail-open: false;
+    in-out property <TaskDetailData> task-detail-data;
+    in property <[TaskFileRowData]> task-detail-files: [];
+    in-out property <bool> task-detail-selection-dirty: false;
 
     property <bool> delete-dialog-open: false;
     property <string> delete-target-gid: "";
     property <string> delete-target-name: "";
     property <bool> delete-dialog-delete-files: false;
     property <bool> clear-dialog-open: false;
-    property <bool> error-dialog-open: false;
-    property <string> error-target-gid: "";
-    property <string> error-target-name: "";
-    property <string> error-target-code: "";
-    property <string> error-target-message: "";
-    property <string> error-target-uri: "";
-    property <string> error-target-dir: "";
 
     // Toast notification
     in-out property <NoticeKind> toast-kind: NoticeKind.none;
@@ -147,6 +223,11 @@ export component MainWindow inherits Window {
     in-out property <int> toast-count: 0;
     in-out property <bool> toast-visible: false;
     property <int> settings-validation-reset-seq: 0;
+
+    property <bool> any-modal-open: root.new-task-open
+        || root.task-detail-open
+        || root.delete-dialog-open
+        || root.clear-dialog-open;
 
     public function show-toast(kind: NoticeKind, detail: string, count: int) {
         toast-kind = kind;
@@ -158,6 +239,7 @@ export component MainWindow inherits Window {
     }
 
     public function open-new-task-dialog() {
+        root.throttle-menu-open = false;
         root.prepare-new-task();
         root.new-task-open = true;
     }
@@ -179,17 +261,63 @@ export component MainWindow inherits Window {
         }
     }
 
+    function open-detail-for-row(t: TaskRowData) {
+        root.throttle-menu-open = false;
+        root.task-detail-selection-dirty = false;
+        root.task-detail-data = {
+            loaded: false,
+            gid: t.gid,
+            name: t.name,
+            state: t.state,
+            kind: t.kind,
+            progress: t.progress,
+            percent: t.percent,
+            completed: t.completed,
+            total: t.total,
+            uploaded: "0 B",
+            down-speed: t.speed != "" ? t.speed : "0 B/s",
+            up-speed: "0 B/s",
+            eta: t.eta,
+            connections: 0,
+            num-seeders: 0,
+            has-seeders: false,
+            dir: t.dir,
+            path: t.path,
+            primary-uri: t.primary-uri,
+            info-hash: "",
+            error-code: t.error-code,
+            error-message: t.error-message,
+        };
+        root.task-detail-open = true;
+        root.fetch-task-detail(t.gid);
+    }
+
+    function select-throttle(limit: string) {
+        root.throttle-menu-open = false;
+        root.quick-set-down-limit(limit);
+    }
+
     // Callbacks wired to Rust
     pure callback validate-setting(string, string) -> bool;
     callback prepare-new-task();
-    callback submit-new-task(string, string, string);
+    callback submit-new-task(string, string, string, NewTaskOptionsData);
     callback pick-torrent();
     callback pick-new-task-dir();
     callback pick-download-dir();
     callback search-changed(string);
+    callback status-filter-changed(int);
+    callback sort-by-changed(int);
+    callback settings-search-changed(string);
     callback pause-task(string);
     callback resume-task(string);
     callback retry-task(string);
+    callback retry-all-failed();
+    callback clear-failed();
+    callback prioritize-task(string);
+    callback redownload-task(string, string);
+    callback fetch-task-detail(string);
+    callback toggle-file-selection(int);
+    callback apply-file-selection(string);
     callback copy-text(string);
     callback remove-task(string, bool);
     callback clear-completed();
@@ -198,7 +326,10 @@ export component MainWindow inherits Window {
     callback open-file(string);
     callback reveal-folder(string, string);
     callback apply-setting(string, string);
+    callback quick-set-down-limit(string);
     callback generate-rpc-secret();
+    callback enable-browser-integration();
+    callback update-public-trackers();
     callback set-close-to-tray(bool);
     callback set-autostart(bool);
     callback set-notify-complete(bool);
@@ -206,6 +337,9 @@ export component MainWindow inherits Window {
     callback set-watch-clipboard(bool);
     callback set-default-delete-files(bool);
     callback set-after-all-done(int);
+    callback set-update-mode(int);
+    callback check-for-updates();
+    callback install-update();
     callback cancel-shutdown();
     callback set-theme-mode(int);
     callback set-language(int);
@@ -227,6 +361,26 @@ export component MainWindow inherits Window {
 
     property <string> toast-text: toast-kind == NoticeKind.task-added ? @tr("Download task added")
         : toast-kind == NoticeKind.task-retried ? @tr("Task retried")
+        : toast-kind == NoticeKind.failed-retried ? @tr("Retried {0} failed task(s)", toast-count)
+        : toast-kind == NoticeKind.failed-cleared ? @tr("Cleared {0} failed task(s)", toast-count)
+        : toast-kind == NoticeKind.task-prioritized ? @tr("Moved task to top of queue")
+        : toast-kind == NoticeKind.file-selection-applied ? @tr("File selection updated")
+        : toast-kind == NoticeKind.file-selection-empty ? @tr("Select at least one file to download")
+        : toast-kind == NoticeKind.file-not-found ? @tr("Local file not found; it may have been moved or deleted")
+        : toast-kind == NoticeKind.speed-limit-changed
+            ? (toast-detail == "0" || toast-detail == ""
+                ? @tr("Download speed limit removed")
+                : @tr("Download speed limited to {0}", toast-detail))
+        : toast-kind == NoticeKind.browser-rpc-configured ? @tr("Browser RPC configured — restart backend to apply")
+        : toast-kind == NoticeKind.trackers-updating ? @tr("Fetching public BitTorrent trackers…")
+        : toast-kind == NoticeKind.trackers-updated ? @tr("Updated {0} public BitTorrent trackers", toast-count)
+        : toast-kind == NoticeKind.trackers-update-failed ? @tr("Failed to update trackers: {0}", toast-detail)
+        : toast-kind == NoticeKind.update-available ? @tr("New version FluxDL v{0} is available", toast-detail)
+        : toast-kind == NoticeKind.update-up-to-date ? @tr("You are already running the latest version")
+        : toast-kind == NoticeKind.update-downloading ? @tr("Downloading FluxDL v{0}…", toast-detail)
+        : toast-kind == NoticeKind.update-ready-to-restart ? @tr("FluxDL v{0} downloaded — restart to apply", toast-detail)
+        : toast-kind == NoticeKind.update-failed ? @tr("Update failed: {0}", toast-detail)
+        : toast-kind == NoticeKind.action-failed ? @tr("Action failed: {0}", toast-detail)
         : toast-kind == NoticeKind.completed-cleared ? @tr("Completed history cleared")
         : toast-kind == NoticeKind.copied ? @tr("Copied to clipboard")
         : toast-kind == NoticeKind.add-failed ? @tr("Failed to add task: {0}", toast-detail)
@@ -245,8 +399,16 @@ export component MainWindow inherits Window {
 
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
+                if root.throttle-menu-open {
+                    root.throttle-menu-open = false;
+                    return accept;
+                }
                 if root.new-task-open {
                     root.new-task-open = false;
+                    return accept;
+                }
+                if root.task-detail-open {
+                    root.task-detail-open = false;
                     return accept;
                 }
                 if root.delete-dialog-open {
@@ -257,27 +419,83 @@ export component MainWindow inherits Window {
                     root.clear-dialog-open = false;
                     return accept;
                 }
-                if root.error-dialog-open {
-                    root.error-dialog-open = false;
-                    return accept;
-                }
             }
-            if event.modifiers.control && (event.text == "n" || event.text == "N") {
-                if !root.new-task-open && !root.delete-dialog-open && !root.clear-dialog-open
-                    && !root.error-dialog-open
-                    && root.backend-status == BackendStatus.connected
-                {
+            // U12: Ctrl+N (New Task)
+            if event.modifiers.control && !event.modifiers.shift && (event.text == "n" || event.text == "N") {
+                if !root.any-modal-open && root.backend-status == BackendStatus.connected {
                     root.open-new-task-dialog();
                     return accept;
                 }
             }
+            // U12: Ctrl+F (Focus Search)
+            if event.modifiers.control && !event.modifiers.shift && (event.text == "f" || event.text == "F") {
+                if !root.any-modal-open {
+                    root.throttle-menu-open = false;
+                    if root.current-page == NavPage.settings {
+                        root.settings-search-focus-seq += 1;
+                    } else {
+                        toolbar.focus-search();
+                    }
+                    return accept;
+                }
+            }
+            // U12: Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+, (Page Navigation)
+            if event.modifiers.control && !event.modifiers.shift && !root.any-modal-open {
+                if event.text == "1" {
+                    root.throttle-menu-open = false;
+                    root.current-page = NavPage.downloads;
+                    return accept;
+                }
+                if event.text == "2" {
+                    root.throttle-menu-open = false;
+                    root.current-page = NavPage.completed;
+                    return accept;
+                }
+                if event.text == "3" || event.text == "," {
+                    root.throttle-menu-open = false;
+                    root.current-page = NavPage.settings;
+                    return accept;
+                }
+            }
+            // U12: Ctrl+Shift+P (Toggle Pause All / Resume All)
+            if event.modifiers.control && event.modifiers.shift && (event.text == "p" || event.text == "P") {
+                if !root.any-modal-open
+                    && root.backend-status == BackendStatus.connected
+                    && root.total-downloading-count > 0
+                {
+                    if root.active-count > 0 {
+                        root.pause-all();
+                    } else {
+                        root.resume-all();
+                    }
+                    return accept;
+                }
+            }
+            // Ctrl+Enter submits New Task dialog
             if event.modifiers.control && event.text == Key.Return {
                 if root.new-task-open && (root.new-task-uris-text != "" || root.new-task-torrent-path != "") {
-                    root.submit-new-task(root.new-task-uris-text, root.new-task-torrent-path, root.new-task-save-dir);
+                    root.submit-new-task(
+                        root.new-task-uris-text,
+                        root.new-task-torrent-path,
+                        root.new-task-save-dir,
+                        {
+                            out-filename: root.new-task-opt-out,
+                            referer: root.new-task-opt-referer,
+                            cookie: root.new-task-opt-cookie,
+                            proxy: root.new-task-opt-proxy,
+                            max-conn: root.new-task-opt-max-conn,
+                        },
+                    );
                     root.new-task-uris-text = "";
                     root.new-task-torrent-path = "";
                     root.new-task-torrent-name = "";
                     root.new-task-save-dir = "";
+                    root.new-task-opt-out = "";
+                    root.new-task-opt-referer = "";
+                    root.new-task-opt-cookie = "";
+                    root.new-task-opt-proxy = "";
+                    root.new-task-opt-max-conn = "";
+                    root.new-task-show-advanced = false;
                     root.new-task-open = false;
                     return accept;
                 }
@@ -307,16 +525,19 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 horizontal-stretch: 1;
 
-                Toolbar {
+                toolbar := Toolbar {
                     current-page: root.current-page;
                     has-downloads: root.total-downloading-count > 0;
                     has-completed: root.total-completed-count > 0;
+                    failed-count: root.count-failed-downloads;
                     backend-connected: root.backend-status == BackendStatus.connected;
                     search-query <=> root.search-query;
                     search-changed(q) => { root.search-changed(q); }
                     new-task => { root.open-new-task-dialog(); }
                     resume-all => { root.resume-all(); }
                     pause-all => { root.pause-all(); }
+                    retry-all-failed => { root.retry-all-failed(); }
+                    clear-failed => { root.clear-failed(); }
                     request-clear-completed => { root.clear-dialog-open = true; }
                 }
 
@@ -328,8 +549,13 @@ export component MainWindow inherits Window {
                     conf-error-kind: root.conf-error-kind;
                     conf-error-key: root.conf-error-key;
                     dismissed <=> root.banner-dismissed;
+                    current-version: root.current-version;
+                    update-status: root.update-status;
+                    update-version: root.update-version;
+                    update-dismissed <=> root.update-banner-dismissed;
                     retry-backend => { root.restart-backend(); }
                     open-conf => { root.open-conf(); }
+                    install-update => { root.install-update(); }
                 }
 
                 Rectangle {
@@ -341,21 +567,22 @@ export component MainWindow inherits Window {
                         height: parent.height;
                         tasks: root.downloading-tasks;
                         backend-connected: root.backend-status == BackendStatus.connected;
-                        is-filtered: root.search-query != "";
+                        is-filtered: root.search-query != "" || root.download-status-filter != 0;
+                        count-all: root.total-downloading-count;
+                        count-active: root.count-active-downloads;
+                        count-paused: root.count-paused-downloads;
+                        count-failed: root.count-failed-downloads;
+                        status-filter <=> root.download-status-filter;
+                        sort-by <=> root.download-sort-by;
+                        status-filter-changed(idx) => { root.status-filter-changed(idx); }
+                        sort-by-changed(idx) => { root.sort-by-changed(idx); }
                         pause(gid) => { root.pause-task(gid); }
                         resume(gid) => { root.resume-task(gid); }
                         retry(gid) => { root.retry-task(gid); }
+                        prioritize(gid) => { root.prioritize-task(gid); }
                         copy-link(uri) => { root.copy-text(uri); }
                         reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
-                        show-error(t) => {
-                            root.error-target-gid = t.gid;
-                            root.error-target-name = t.name;
-                            root.error-target-code = t.error-code;
-                            root.error-target-message = t.error-message;
-                            root.error-target-uri = t.primary-uri;
-                            root.error-target-dir = t.dir;
-                            root.error-dialog-open = true;
-                        }
+                        show-details(t) => { root.open-detail-for-row(t); }
                         request-delete(gid, name) => {
                             root.delete-target-gid = gid;
                             root.delete-target-name = name;
@@ -371,8 +598,11 @@ export component MainWindow inherits Window {
                         tasks: root.completed-tasks;
                         is-filtered: root.search-query != "";
                         open-file(path) => { root.open-file(path); }
+                        redownload(uri, dir) => { root.redownload-task(uri, dir); }
                         copy-link(uri) => { root.copy-text(uri); }
+                        copy-path(path) => { root.copy-text(path); }
                         reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
+                        show-details(t) => { root.open-detail-for-row(t); }
                         request-delete(gid, name) => {
                             root.delete-target-gid = gid;
                             root.delete-target-name = name;
@@ -385,6 +615,10 @@ export component MainWindow inherits Window {
                         width: parent.width;
                         height: parent.height;
                         validation-reset-seq: root.settings-validation-reset-seq;
+                        search-focus-seq: root.settings-search-focus-seq;
+                        settings-search-query <=> root.settings-search-query;
+                        settings-search-results: root.settings-search-results;
+                        settings-search-changed(q) => { root.settings-search-changed(q); }
                         setting-dir <=> root.setting-dir;
                         setting-max-concurrent <=> root.setting-max-concurrent;
                         setting-max-conn-per-server <=> root.setting-max-conn-per-server;
@@ -416,6 +650,7 @@ export component MainWindow inherits Window {
                         setting-bt-save-metadata <=> root.setting-bt-save-metadata;
                         setting-bt-force-encryption <=> root.setting-bt-force-encryption;
                         setting-bt-tracker <=> root.setting-bt-tracker;
+                        updating-trackers: root.updating-trackers;
                         setting-rpc-port <=> root.setting-rpc-port;
                         setting-rpc-secret <=> root.setting-rpc-secret;
                         setting-rpc-allow-origin <=> root.setting-rpc-allow-origin;
@@ -423,6 +658,11 @@ export component MainWindow inherits Window {
                         active-rpc-endpoint: root.active-rpc-endpoint;
                         setting-save-session-interval <=> root.setting-save-session-interval;
                         setting-log-level-index <=> root.setting-log-level-index;
+                        current-version: root.current-version;
+                        pref-update-mode <=> root.pref-update-mode;
+                        update-status: root.update-status;
+                        update-version: root.update-version;
+                        update-detail: root.update-detail;
                         theme-index <=> root.theme-index;
                         lang-index <=> root.lang-index;
                         pref-close-to-tray <=> root.pref-close-to-tray;
@@ -444,6 +684,8 @@ export component MainWindow inherits Window {
                         pick-download-dir => { root.pick-download-dir(); }
                         apply-setting(k, v) => { root.apply-setting(k, v); }
                         generate-rpc-secret => { root.generate-rpc-secret(); }
+                        enable-browser-integration => { root.enable-browser-integration(); }
+                        update-public-trackers => { root.update-public-trackers(); }
                         copy-text(s) => { root.copy-text(s); }
                         set-close-to-tray(on) => { root.set-close-to-tray(on); }
                         set-autostart(on) => { root.set-autostart(on); }
@@ -452,6 +694,9 @@ export component MainWindow inherits Window {
                         set-watch-clipboard(on) => { root.set-watch-clipboard(on); }
                         set-default-delete-files(on) => { root.set-default-delete-files(on); }
                         set-after-all-done(idx) => { root.set-after-all-done(idx); }
+                        set-update-mode(idx) => { root.set-update-mode(idx); }
+                        check-for-updates => { root.check-for-updates(); }
+                        install-update => { root.install-update(); }
                         cancel-shutdown => { root.cancel-shutdown(); }
                         set-theme-mode(idx) => {
                             root.apply-color-scheme(idx);
@@ -471,8 +716,74 @@ export component MainWindow inherits Window {
                     down-speed: root.down-speed;
                     up-speed: root.up-speed;
                     active-count: root.active-count;
+                    down-limit: root.setting-down-limit;
+                    throttle-menu-open: root.throttle-menu-open;
                     backend-status: root.backend-status;
                     aria2-version: root.aria2-version;
+                    toggle-throttle-menu => {
+                        root.throttle-menu-open = !root.throttle-menu-open;
+                    }
+                }
+            }
+        }
+
+        // U9: Quick throttle popup menu anchored above StatusBar speed readout
+        if root.throttle-menu-open: TouchArea {
+            clicked => { root.throttle-menu-open = false; }
+        }
+
+        if root.throttle-menu-open: Rectangle {
+            x: 204px;
+            y: parent.height - self.height - 34px;
+            width: 176px;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 2px;
+                    padding-bottom: 4px;
+                    Text {
+                        text: @tr("Quick Speed Limit");
+                        color: Theme.text-3;
+                        font-size: 10px;
+                        font-weight: 600;
+                    }
+                }
+
+                ThrottlePresetRow {
+                    label: @tr("Unlimited (0)");
+                    active: root.setting-down-limit == "0" || root.setting-down-limit == "";
+                    clicked => { root.select-throttle("0"); }
+                }
+                ThrottlePresetRow {
+                    label: "500 KB/s (500K)";
+                    active: root.setting-down-limit == "500K" || root.setting-down-limit == "500k";
+                    clicked => { root.select-throttle("500K"); }
+                }
+                ThrottlePresetRow {
+                    label: "2 MB/s (2M)";
+                    active: root.setting-down-limit == "2M" || root.setting-down-limit == "2m";
+                    clicked => { root.select-throttle("2M"); }
+                }
+                ThrottlePresetRow {
+                    label: "5 MB/s (5M)";
+                    active: root.setting-down-limit == "5M" || root.setting-down-limit == "5m";
+                    clicked => { root.select-throttle("5M"); }
+                }
+                ThrottlePresetRow {
+                    label: "10 MB/s (10M)";
+                    active: root.setting-down-limit == "10M" || root.setting-down-limit == "10m";
+                    clicked => { root.select-throttle("10M"); }
                 }
             }
         }
@@ -487,9 +798,31 @@ export component MainWindow inherits Window {
             torrent-name <=> root.new-task-torrent-name;
             save-dir <=> root.new-task-save-dir;
             default-dir: root.setting-dir;
+            recent-dirs: root.recent-dirs;
+            show-advanced <=> root.new-task-show-advanced;
+            opt-out-filename <=> root.new-task-opt-out;
+            opt-referer <=> root.new-task-opt-referer;
+            opt-cookie <=> root.new-task-opt-cookie;
+            opt-proxy <=> root.new-task-opt-proxy;
+            opt-max-conn <=> root.new-task-opt-max-conn;
             pick-torrent => { root.pick-torrent(); }
             pick-save-dir => { root.pick-new-task-dir(); }
-            submit(uris, torrent, dir) => { root.submit-new-task(uris, torrent, dir); }
+            submit(uris, torrent, dir, opts) => { root.submit-new-task(uris, torrent, dir, opts); }
+        }
+
+        if root.task-detail-open: TaskDetailDialog {
+            width: parent.width;
+            height: parent.height;
+            open <=> root.task-detail-open;
+            detail: root.task-detail-data;
+            files: root.task-detail-files;
+            selection-dirty: root.task-detail-selection-dirty;
+            refresh(gid) => { root.fetch-task-detail(gid); }
+            retry(gid) => { root.retry-task(gid); }
+            copy-text(s) => { root.copy-text(s); }
+            reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
+            toggle-file-selection(idx) => { root.toggle-file-selection(idx); }
+            apply-file-selection(gid) => { root.apply-file-selection(gid); }
         }
 
         if root.delete-dialog-open: ConfirmDeleteDialog {
@@ -508,20 +841,6 @@ export component MainWindow inherits Window {
             open <=> root.clear-dialog-open;
             count: root.total-completed-count;
             confirm => { root.clear-completed(); }
-        }
-
-        if root.error-dialog-open: ErrorDetailDialog {
-            width: parent.width;
-            height: parent.height;
-            open <=> root.error-dialog-open;
-            task-gid: root.error-target-gid;
-            task-name: root.error-target-name;
-            error-code: root.error-target-code;
-            error-message: root.error-target-message;
-            primary-uri: root.error-target-uri;
-            save-dir: root.error-target-dir;
-            retry(gid) => { root.retry-task(gid); }
-            copy-text(s) => { root.copy-text(s); }
         }
 
         // Floating Toast (bottom-right)

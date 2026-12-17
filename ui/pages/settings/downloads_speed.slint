@@ -10,6 +10,7 @@ import {
 import { SectionHeader, SettingsCard, CardDivider, SettingRow } from "common.slint";
 
 export component DownloadsSection inherits VerticalLayout {
+    in property <bool> highlighted: false;
     in-out property <string> setting-dir: "";
     in-out property <int> setting-max-concurrent: 5;
     in-out property <int> setting-max-conn-per-server: 16;
@@ -62,6 +63,7 @@ export component DownloadsSection inherits VerticalLayout {
     SectionHeader { text: @tr("DOWNLOADS"); }
 
     SettingsCard {
+        highlighted: root.highlighted;
         SettingRow {
             label: @tr("Download folder");
             hint: setting-dir;
@@ -233,6 +235,7 @@ export component DownloadsSection inherits VerticalLayout {
 }
 
 export component SpeedLimitsSection inherits VerticalLayout {
+    in property <bool> highlighted: false;
     in-out property <string> setting-down-limit: "0";
     in-out property <string> setting-up-limit: "0";
     in-out property <string> setting-task-down-limit: "0";
@@ -260,6 +263,7 @@ export component SpeedLimitsSection inherits VerticalLayout {
     SectionHeader { text: @tr("SPEED LIMITS"); }
 
     SettingsCard {
+        highlighted: root.highlighted;
         SettingRow {
             label: @tr("Global download limit");
             hint: down-limit-invalid

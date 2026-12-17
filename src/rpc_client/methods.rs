@@ -40,8 +40,24 @@ impl Aria2Rpc {
         uris: Vec<String>,
         options: Option<BTreeMap<String, String>>,
     ) -> Result<String, RpcError> {
+        let mapped = options.map(|opts| {
+            opts.into_iter()
+                .map(|(k, v)| (k, Value::String(v)))
+                .collect()
+        });
+        self.add_uri_with_values(uris, mapped).await
+    }
+
+    /// Calls `aria2.addUri` with typed JSON option values (e.g. `header: ["Cookie: ..."]`).
+    pub async fn add_uri_with_values(
+        &mut self,
+        uris: Vec<String>,
+        options: Option<BTreeMap<String, Value>>,
+    ) -> Result<String, RpcError> {
         let mut params = vec![json!(uris)];
-        if let Some(opts) = options {
+        if let Some(opts) = options
+            && !opts.is_empty()
+        {
             params.push(json!(opts));
         }
         self.call("aria2.addUri", params).await
@@ -53,9 +69,25 @@ impl Aria2Rpc {
         torrent_bytes: &[u8],
         options: Option<BTreeMap<String, String>>,
     ) -> Result<String, RpcError> {
+        let mapped = options.map(|opts| {
+            opts.into_iter()
+                .map(|(k, v)| (k, Value::String(v)))
+                .collect()
+        });
+        self.add_torrent_with_values(torrent_bytes, mapped).await
+    }
+
+    /// Calls `aria2.addTorrent` with typed JSON option values.
+    pub async fn add_torrent_with_values(
+        &mut self,
+        torrent_bytes: &[u8],
+        options: Option<BTreeMap<String, Value>>,
+    ) -> Result<String, RpcError> {
         let encoded = BASE64_STANDARD.encode(torrent_bytes);
         let mut params = vec![Value::String(encoded)];
-        if let Some(opts) = options {
+        if let Some(opts) = options
+            && !opts.is_empty()
+        {
             params.push(Value::Array(Vec::new()));
             params.push(json!(opts));
         }
@@ -124,6 +156,30 @@ impl Aria2Rpc {
     /// Calls `aria2.getFiles` for `gid`.
     pub async fn get_files(&mut self, gid: &str) -> Result<Vec<FileEntry>, RpcError> {
         self.call("aria2.getFiles", vec![json!(gid)]).await
+    }
+
+    /// Calls `aria2.changePosition` for `gid` (e.g. `pos = 0, how = "POS_SET"` to move to queue front).
+    pub async fn change_position(
+        &mut self,
+        gid: &str,
+        pos: i64,
+        how: &str,
+    ) -> Result<i64, RpcError> {
+        self.call(
+            "aria2.changePosition",
+            vec![json!(gid), json!(pos), json!(how)],
+        )
+        .await
+    }
+
+    /// Calls `aria2.changeOption` to update per-download options (e.g. `select-file`).
+    pub async fn change_option(
+        &mut self,
+        gid: &str,
+        options: &BTreeMap<String, String>,
+    ) -> Result<String, RpcError> {
+        self.call("aria2.changeOption", vec![json!(gid), json!(options)])
+            .await
     }
 
     /// Calls `aria2.getGlobalOption`.

@@ -1,92 +1,263 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, TaskRowData } from "../theme.slint";
 import { TaskRow } from "../components/task_row.slint";
-import { FluxButton, ButtonVariant } from "../components/controls.slint";
+import { FluxButton, FluxSegmented, ButtonVariant } from "../components/controls.slint";
+
+component FilterPill inherits Rectangle {
+    in property <string> label;
+    in property <int> count: 0;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 26px;
+    border-radius: 13px;
+    border-width: 1px;
+    border-color: active
+        ? (danger ? Theme.danger : Theme.accent)
+        : (touch.has-hover ? Theme.border-strong : Theme.border);
+    background: active
+        ? (danger ? Theme.danger-soft : Theme.accent-soft)
+        : (touch.has-hover ? Theme.surface-hover : Theme.surface);
+    animate background { duration: Theme.anim; }
+    animate border-color { duration: Theme.anim; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 5px;
+
+        Text {
+            text: label;
+            color: active ? (danger ? Theme.danger : Theme.accent) : Theme.text-2;
+            font-size: Theme.fs-xs;
+            font-weight: active ? 600 : 500;
+            vertical-alignment: center;
+        }
+
+        if count > 0: Text {
+            text: count;
+            color: active ? (danger ? Theme.danger : Theme.accent) : Theme.text-3;
+            font-size: Theme.fs-xs;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
 
 export component DownloadsPage inherits Rectangle {
     in property <[TaskRowData]> tasks;
     in property <bool> backend-connected: false;
     in property <bool> is-filtered: false;
+    in property <int> count-all: 0;
+    in property <int> count-active: 0;
+    in property <int> count-paused: 0;
+    in property <int> count-failed: 0;
+    in-out property <int> status-filter: 0; // 0=all, 1=active, 2=paused, 3=error
+    in-out property <int> sort-by: 0; // 0=default, 1=progress, 2=speed, 3=size, 4=name
+
+    callback status-filter-changed(int);
+    callback sort-by-changed(int);
     callback pause(string);
     callback resume(string);
     callback retry(string);
+    callback prioritize(string);
     callback copy-link(string);
     callback reveal-folder(string, string);
-    callback show-error(TaskRowData);
+    callback show-details(TaskRowData);
     callback request-delete(string, string);
     callback new-task();
 
     background: Theme.bg;
 
-    if tasks.length == 0: VerticalLayout {
-        alignment: center;
-        spacing: Theme.sp-3;
+    VerticalLayout {
+        // U5: Lightweight status filter pills + sort bar
+        if count-all > 0 || status-filter != 0: Rectangle {
+            height: 40px;
+            background: Theme.bg;
 
-        Rectangle {
-            width: 52px;
-            height: 52px;
-            x: (parent.width - self.width) / 2;
-            border-radius: 14px;
-            background: Theme.accent-soft;
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+                opacity: 0.6;
+            }
 
-            Image {
-                source: is-filtered ? @image-url("../icons/search.svg") : @image-url("../icons/download.svg");
-                width: 24px;
-                height: 24px;
-                colorize: Theme.accent;
+            HorizontalLayout {
+                padding-left: Theme.sp-5;
+                padding-right: Theme.sp-5;
+                spacing: Theme.sp-2;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        alignment: center;
+                        FilterPill {
+                            label: @tr("All");
+                            count: root.count-all;
+                            active: root.status-filter == 0;
+                            clicked => {
+                                root.status-filter = 0;
+                                root.status-filter-changed(0);
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        FilterPill {
+                            label: @tr("Downloading");
+                            count: root.count-active;
+                            active: root.status-filter == 1;
+                            clicked => {
+                                root.status-filter = 1;
+                                root.status-filter-changed(1);
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        FilterPill {
+                            label: @tr("Paused");
+                            count: root.count-paused;
+                            active: root.status-filter == 2;
+                            clicked => {
+                                root.status-filter = 2;
+                                root.status-filter-changed(2);
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        FilterPill {
+                            label: @tr("Failed");
+                            count: root.count-failed;
+                            active: root.status-filter == 3;
+                            danger: root.count-failed > 0;
+                            clicked => {
+                                root.status-filter = 3;
+                                root.status-filter-changed(3);
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+
+                    Text {
+                        text: @tr("Sort");
+                        color: Theme.text-3;
+                        font-size: Theme.fs-xs;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        FluxSegmented {
+                            width: 248px;
+                            height: 26px;
+                            options: [
+                                @tr("Default"),
+                                @tr("Progress"),
+                                @tr("Speed"),
+                                @tr("Size"),
+                                @tr("Name"),
+                            ];
+                            current <=> root.sort-by;
+                            selected(idx) => { root.sort-by-changed(idx); }
+                        }
+                    }
+                }
             }
         }
 
-        Text {
-            text: is-filtered ? @tr("No matching downloads") : @tr("No active downloads");
-            color: Theme.text;
-            font-size: Theme.fs-lg;
-            font-weight: 600;
-            horizontal-alignment: center;
-        }
-
-        Text {
-            text: is-filtered
-                ? @tr("Try a different search keyword.")
-                : @tr("Add an HTTP/HTTPS URL, Magnet link, or .torrent file to begin.");
-            color: Theme.text-2;
-            font-size: Theme.fs-md;
-            horizontal-alignment: center;
-        }
-
-        if !is-filtered: HorizontalLayout {
-            alignment: center;
-            padding-top: Theme.sp-2;
-
-            FluxButton {
-                text: @tr("New Task");
-                icon: @image-url("../icons/plus.svg");
-                has-icon: true;
-                variant: ButtonVariant.primary;
-                enabled: backend-connected;
-                clicked => { root.new-task(); }
-            }
-        }
-    }
-
-    if tasks.length > 0: VerticalLayout {
-        padding-left: Theme.sp-4;
-        padding-right: Theme.sp-4;
-        padding-top: Theme.sp-2;
-        padding-bottom: Theme.sp-2;
-
-        ListView {
+        if tasks.length == 0: VerticalLayout {
             vertical-stretch: 1;
-            for item in tasks: TaskRow {
-                task: item;
-                is-completed-page: false;
-                pause(gid) => { root.pause(gid); }
-                resume(gid) => { root.resume(gid); }
-                retry(gid) => { root.retry(gid); }
-                copy-link(uri) => { root.copy-link(uri); }
-                reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
-                show-error(t) => { root.show-error(t); }
-                request-delete(gid, name) => { root.request-delete(gid, name); }
+            alignment: center;
+            spacing: Theme.sp-3;
+
+            Rectangle {
+                width: 52px;
+                height: 52px;
+                x: (parent.width - self.width) / 2;
+                border-radius: 14px;
+                background: Theme.accent-soft;
+
+                Image {
+                    source: is-filtered ? @image-url("../icons/search.svg") : @image-url("../icons/download.svg");
+                    width: 24px;
+                    height: 24px;
+                    colorize: Theme.accent;
+                }
+            }
+
+            Text {
+                text: is-filtered ? @tr("No matching downloads") : @tr("No active downloads");
+                color: Theme.text;
+                font-size: Theme.fs-lg;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: is-filtered
+                    ? @tr("Try a different filter or search keyword.")
+                    : @tr("Add an HTTP/HTTPS URL, Magnet link, or .torrent file to begin.");
+                color: Theme.text-2;
+                font-size: Theme.fs-md;
+                horizontal-alignment: center;
+            }
+
+            if !is-filtered: HorizontalLayout {
+                alignment: center;
+                padding-top: Theme.sp-2;
+
+                FluxButton {
+                    text: @tr("New Task");
+                    icon: @image-url("../icons/plus.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.primary;
+                    enabled: backend-connected;
+                    clicked => { root.new-task(); }
+                }
+            }
+        }
+
+        if tasks.length > 0: VerticalLayout {
+            vertical-stretch: 1;
+            padding-left: Theme.sp-4;
+            padding-right: Theme.sp-4;
+            padding-top: Theme.sp-2;
+            padding-bottom: Theme.sp-2;
+
+            ListView {
+                vertical-stretch: 1;
+                for item in tasks: TaskRow {
+                    task: item;
+                    is-completed-page: false;
+                    pause(gid) => { root.pause(gid); }
+                    resume(gid) => { root.resume(gid); }
+                    retry(gid) => { root.retry(gid); }
+                    prioritize(gid) => { root.prioritize(gid); }
+                    copy-link(uri) => { root.copy-link(uri); }
+                    reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
+                    show-details(t) => { root.show-details(t); }
+                    request-delete(gid, name) => { root.request-delete(gid, name); }
+                }
             }
         }
     }

@@ -1,0 +1,547 @@
+import { ScrollView, TextEdit } from "std-widgets.slint";
+import {
+    Theme,
+    TaskDetailData,
+    TaskFileRowData,
+    TaskKind,
+    TaskState,
+} from "../theme.slint";
+import { FluxButton, FluxCheckbox, FluxIconButton, ButtonVariant } from "controls.slint";
+import { ErrorReason } from "error_detail_dialog.slint";
+
+component StatChip inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+
+    horizontal-stretch: 1;
+    height: 46px;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.bg;
+
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 2px;
+        alignment: center;
+
+        Text {
+            text: label;
+            color: Theme.text-3;
+            font-size: Theme.fs-xs;
+            overflow: elide;
+        }
+
+        Text {
+            text: value;
+            color: Theme.text;
+            font-size: Theme.fs-sm;
+            font-weight: 600;
+            overflow: elide;
+        }
+    }
+}
+
+component InfoFieldRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> show-copy: true;
+    callback copy(string);
+
+    spacing: Theme.sp-2;
+    height: 26px;
+
+    Text {
+        width: 88px;
+        text: label;
+        color: Theme.text-2;
+        font-size: Theme.fs-xs;
+        vertical-alignment: center;
+    }
+
+    Text {
+        horizontal-stretch: 1;
+        text: value;
+        color: Theme.text;
+        font-size: Theme.fs-xs;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if show-copy && value != "": VerticalLayout {
+        alignment: center;
+        FluxIconButton {
+            width: 24px;
+            height: 24px;
+            icon: @image-url("../icons/copy.svg");
+            clicked => { root.copy(root.value); }
+        }
+    }
+}
+
+export component TaskDetailDialog inherits Rectangle {
+    in-out property <bool> open: false;
+    in property <TaskDetailData> detail;
+    in property <[TaskFileRowData]> files: [];
+    in property <bool> selection-dirty: false;
+
+    callback refresh(string);
+    callback retry(string);
+    callback copy-text(string);
+    callback reveal-folder(string, string);
+    callback toggle-file-selection(int);
+    callback apply-file-selection(string);
+
+    property <bool> is-error: detail.state == TaskState.error;
+    property <bool> can-select-files: files.length > 1
+        && detail.state != TaskState.complete
+        && detail.state != TaskState.error;
+
+    property <string> state-label: detail.state == TaskState.active ? @tr("Downloading")
+        : detail.state == TaskState.waiting ? @tr("Waiting")
+        : detail.state == TaskState.paused ? @tr("Paused")
+        : detail.state == TaskState.error ? @tr("Failed")
+        : @tr("Completed");
+
+    property <color> state-fg: detail.state == TaskState.active ? Theme.accent
+        : detail.state == TaskState.complete ? Theme.success
+        : detail.state == TaskState.error ? Theme.danger
+        : Theme.warning;
+
+    property <color> state-bg: detail.state == TaskState.active ? Theme.accent-soft
+        : detail.state == TaskState.complete ? Theme.success-soft
+        : detail.state == TaskState.error ? Theme.danger-soft
+        : Theme.warning-soft;
+
+    property <string> error-reason: ErrorReason.for-code(detail.error-code);
+    property <string> error-detail-text: detail.error-message != ""
+        ? detail.error-message
+        : @tr("No additional error message was reported by aria2.");
+
+    property <string> error-copy-payload: @tr("Task: {0}\nError code: {1} ({2})\nDetails: {3}",
+        detail.name,
+        detail.error-code != "" ? detail.error-code : "-",
+        error-reason,
+        error-detail-text)
+        + (detail.primary-uri != "" ? "\nURL: " + detail.primary-uri : "")
+        + (detail.dir != "" ? "\nDir: " + detail.dir : "");
+
+    // Live refresh only while the detail dialog is open (no overhead when closed).
+    detail-refresh-timer := Timer {
+        interval: 2000ms;
+        running: root.open && detail.gid != ""
+            && (detail.state == TaskState.active || detail.state == TaskState.waiting);
+        triggered => {
+            if !root.selection-dirty {
+                root.refresh(detail.gid);
+            }
+        }
+    }
+
+    background: Theme.scrim;
+
+    TouchArea {
+        clicked => { root.open = false; }
+    }
+
+    Rectangle {
+        width: 620px;
+        height: Math.min(560px, parent.height - 28px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.surface;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: Theme.sp-5;
+            spacing: Theme.sp-3;
+
+            // Header
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        border-radius: Theme.radius-sm;
+                        background: root.state-bg;
+
+                        Image {
+                            source: root.is-error ? @image-url("../icons/alert-circle.svg")
+                                : detail.kind == TaskKind.magnet ? @image-url("../icons/magnet.svg")
+                                : detail.kind == TaskKind.bt ? @image-url("../icons/torrent.svg")
+                                : @image-url("../icons/globe.svg");
+                            width: 16px;
+                            height: 16px;
+                            colorize: root.state-fg;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+
+                    Text {
+                        text: detail.name != "" ? detail.name : @tr("Task Details");
+                        color: Theme.text;
+                        font-size: Theme.fs-lg;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 22px;
+                        border-radius: 11px;
+                        background: root.state-bg;
+
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            Text {
+                                text: root.state-label;
+                                color: root.state-fg;
+                                font-size: Theme.fs-xs;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                FluxIconButton {
+                    icon: @image-url("../icons/refresh.svg");
+                    enabled: detail.gid != "";
+                    clicked => { root.refresh(detail.gid); }
+                }
+
+                FluxIconButton {
+                    icon: @image-url("../icons/close.svg");
+                    clicked => { root.open = false; }
+                }
+            }
+
+            // Progress bar
+            Rectangle {
+                height: 5px;
+                border-radius: 3px;
+                background: Theme.progress-track;
+                clip: true;
+
+                Rectangle {
+                    x: 0;
+                    height: parent.height;
+                    width: parent.width * Math.clamp(detail.progress, 0.0, 1.0);
+                    border-radius: 3px;
+                    background: root.state-fg;
+                    animate width { duration: 180ms; easing: ease-out; }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    spacing: Theme.sp-3;
+                    padding-right: 6px;
+
+                    // Stats grid row 1
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+
+                        StatChip {
+                            label: @tr("Progress");
+                            value: detail.percent != "" ? detail.percent : "-";
+                        }
+                        StatChip {
+                            label: @tr("Download Speed");
+                            value: detail.down-speed != "" ? detail.down-speed : "0 B/s";
+                        }
+                        StatChip {
+                            label: @tr("Upload Speed");
+                            value: detail.up-speed != "" ? detail.up-speed : "0 B/s";
+                        }
+                        StatChip {
+                            label: @tr("ETA");
+                            value: detail.eta != "" ? detail.eta : "-";
+                        }
+                    }
+
+                    // Stats grid row 2
+                    HorizontalLayout {
+                        spacing: Theme.sp-2;
+
+                        StatChip {
+                            label: @tr("Downloaded / Total");
+                            value: detail.total != ""
+                                ? @tr("{0} / {1}", detail.completed, detail.total)
+                                : detail.completed;
+                        }
+                        StatChip {
+                            label: @tr("Uploaded");
+                            value: detail.uploaded != "" ? detail.uploaded : "0 B";
+                        }
+                        StatChip {
+                            label: @tr("Connections");
+                            value: detail.connections;
+                        }
+                        if detail.has-seeders: StatChip {
+                            label: @tr("Seeders");
+                            value: detail.num-seeders;
+                        }
+                    }
+
+                    // Error diagnostics (for failed tasks)
+                    if root.is-error: Rectangle {
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.danger;
+                        background: Theme.danger-soft;
+
+                        VerticalLayout {
+                            padding: Theme.sp-3;
+                            spacing: Theme.sp-2;
+
+                            HorizontalLayout {
+                                spacing: Theme.sp-2;
+                                alignment: start;
+
+                                if detail.error-code != "": Rectangle {
+                                    height: 20px;
+                                    border-radius: 4px;
+                                    background: Theme.danger;
+
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        Text {
+                                            text: @tr("Code {0}", detail.error-code);
+                                            color: Theme.accent-text;
+                                            font-size: Theme.fs-xs;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: root.error-reason;
+                                    color: Theme.danger;
+                                    font-size: Theme.fs-sm;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+
+                            TextEdit {
+                                height: 68px;
+                                text: root.error-detail-text;
+                                read-only: true;
+                                wrap: word-wrap;
+                                font-size: Theme.fs-xs;
+                            }
+                        }
+                    }
+
+                    // Metadata & locations card
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.bg;
+
+                        VerticalLayout {
+                            padding: Theme.sp-3;
+                            spacing: 4px;
+
+                            InfoFieldRow {
+                                label: @tr("Save path");
+                                value: detail.path != "" ? detail.path : detail.dir;
+                                copy(s) => { root.copy-text(s); }
+                            }
+
+                            if detail.primary-uri != "": InfoFieldRow {
+                                label: @tr("Source URL");
+                                value: detail.primary-uri;
+                                copy(s) => { root.copy-text(s); }
+                            }
+
+                            InfoFieldRow {
+                                label: "GID";
+                                value: detail.gid;
+                                copy(s) => { root.copy-text(s); }
+                            }
+
+                            if detail.info-hash != "": InfoFieldRow {
+                                label: "InfoHash";
+                                value: detail.info-hash;
+                                copy(s) => { root.copy-text(s); }
+                            }
+                        }
+                    }
+
+                    // Files list & selective download (U4 + U7)
+                    if files.length > 0: Rectangle {
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.bg;
+
+                        VerticalLayout {
+                            padding: Theme.sp-3;
+                            spacing: Theme.sp-2;
+
+                            HorizontalLayout {
+                                spacing: Theme.sp-2;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: @tr("Files ({0})", files.length);
+                                    color: Theme.text;
+                                    font-size: Theme.fs-sm;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+
+                                if root.can-select-files: FluxButton {
+                                    text: @tr("Apply Selection");
+                                    variant: ButtonVariant.primary;
+                                    compact: true;
+                                    enabled: root.selection-dirty;
+                                    clicked => { root.apply-file-selection(detail.gid); }
+                                }
+                            }
+
+                            for f[idx] in files: Rectangle {
+                                height: 42px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.surface;
+                                border-width: 1px;
+                                border-color: Theme.border;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+
+                                    if root.can-select-files: VerticalLayout {
+                                        alignment: center;
+                                        FluxCheckbox {
+                                            checked: f.selected;
+                                            label: "";
+                                            width: 20px;
+                                            toggled(_) => { root.toggle-file-selection(idx); }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 4px;
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: f.name != "" ? f.name : @tr("File #{0}", f.index);
+                                                color: f.selected ? Theme.text : Theme.text-3;
+                                                font-size: Theme.fs-xs;
+                                                font-weight: 500;
+                                                overflow: elide;
+                                                vertical-alignment: center;
+                                            }
+
+                                            Text {
+                                                text: f.percent != ""
+                                                    ? @tr("{0} · {1} / {2}", f.percent, f.completed, f.size)
+                                                    : f.size;
+                                                color: Theme.text-2;
+                                                font-size: Theme.fs-xs;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            height: 3px;
+                                            border-radius: 2px;
+                                            background: Theme.progress-track;
+                                            clip: true;
+
+                                            Rectangle {
+                                                x: 0;
+                                                height: parent.height;
+                                                width: parent.width * Math.clamp(f.progress, 0.0, 1.0);
+                                                border-radius: 2px;
+                                                background: f.selected ? Theme.accent : Theme.text-3;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+
+            // Footer actions
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+
+                if root.is-error: FluxButton {
+                    text: @tr("Copy Error");
+                    icon: @image-url("../icons/copy.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.copy-text(root.error-copy-payload); }
+                }
+
+                if !root.is-error && (detail.path != "" || detail.dir != ""): FluxButton {
+                    text: @tr("Open Folder");
+                    icon: @image-url("../icons/folder.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.reveal-folder(detail.path, detail.dir); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                FluxButton {
+                    text: @tr("Close");
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.open = false; }
+                }
+
+                if root.is-error && detail.gid != "": FluxButton {
+                    text: @tr("Retry");
+                    icon: @image-url("../icons/refresh.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.primary;
+                    clicked => {
+                        root.retry(detail.gid);
+                        root.open = false;
+                    }
+                }
+            }
+        }
+    }
+}

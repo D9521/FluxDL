@@ -7,10 +7,12 @@ export component SectionHeader inherits Text {
 }
 
 export component SettingsCard inherits Rectangle {
+    in property <bool> highlighted: false;
     border-radius: Theme.radius-md;
-    border-width: 1px;
-    border-color: Theme.border;
+    border-width: highlighted ? 2px : 1px;
+    border-color: highlighted ? Theme.accent : Theme.border;
     background: Theme.surface;
+    animate border-color { duration: 220ms; }
 
     VerticalLayout {
         @children

@@ -1,4 +1,4 @@
-import { Theme, SyncStatus, ConfErrorKind } from "../../theme.slint";
+import { Theme, SyncStatus, ConfErrorKind, UpdateStatus } from "../../theme.slint";
 import {
     FluxButton,
     FluxIconButton,
@@ -13,6 +13,7 @@ import {
 import { SectionHeader, SettingsCard, CardDivider, SettingRow } from "common.slint";
 
 export component RpcSection inherits VerticalLayout {
+    in property <bool> highlighted: false;
     in-out property <string> setting-rpc-port: "6800";
     in-out property <string> setting-rpc-secret: "";
     in-out property <bool> setting-rpc-allow-origin: false;
@@ -23,10 +24,12 @@ export component RpcSection inherits VerticalLayout {
     pure callback validate-setting(string, string) -> bool;
     callback apply-setting(string, string);
     callback generate-rpc-secret();
+    callback enable-browser-integration();
     callback copy-text(string);
     callback restart-backend();
 
     property <bool> rpc-port-invalid: false;
+    property <bool> browser-wizard-applied: false;
 
     public function clear-validation-errors() {
         rpc-port-invalid = false;
@@ -36,6 +39,46 @@ export component RpcSection inherits VerticalLayout {
     SectionHeader { text: @tr("ARIA2 RPC"); }
 
     SettingsCard {
+        highlighted: root.highlighted;
+
+        // U15: One-click browser extension RPC setup wizard
+        SettingRow {
+            label: @tr("Browser extension takeover");
+            hint: @tr("One-click setup: enables CORS and generates a fixed 24-character RPC secret");
+
+            FluxButton {
+                text: @tr("Enable Browser Setup");
+                variant: ButtonVariant.primary;
+                compact: true;
+                clicked => {
+                    root.browser-wizard-applied = true;
+                    root.enable-browser-integration();
+                }
+            }
+        }
+
+        if browser-wizard-applied: Rectangle {
+            background: Theme.accent-soft;
+
+            HorizontalLayout {
+                padding-left: Theme.sp-4;
+                padding-right: Theme.sp-4;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: Theme.sp-2;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: @tr("Browser RPC configured. Click \"Restart Backend\" below, then copy the endpoint and secret into your extension (e.g. Aria2 Explorer).");
+                    color: Theme.accent;
+                    font-size: Theme.fs-xs;
+                    font-weight: 500;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        CardDivider {}
         if active-rpc-endpoint != "": SettingRow {
             label: @tr("Active RPC endpoint");
             hint: @tr("Use this URL in browser extensions or external web UIs");
@@ -200,6 +243,7 @@ export component RpcSection inherits VerticalLayout {
 }
 
 export component BehaviorSection inherits VerticalLayout {
+    in property <bool> highlighted: false;
     in-out property <bool> pref-close-to-tray: true;
     in-out property <bool> pref-autostart: false;
     in-out property <bool> pref-notify-complete: true;
@@ -222,6 +266,7 @@ export component BehaviorSection inherits VerticalLayout {
     SectionHeader { text: @tr("BEHAVIOR"); }
 
     SettingsCard {
+        highlighted: root.highlighted;
         SettingRow {
             label: @tr("Minimize to system tray on close");
             hint: @tr("Keep running in the background when closing the window; quit from the tray menu");
@@ -343,6 +388,7 @@ export component BehaviorSection inherits VerticalLayout {
 }
 
 export component AppearanceSection inherits VerticalLayout {
+    in property <bool> highlighted: false;
     in-out property <int> theme-index: 0;
     in-out property <int> lang-index: 0;
 
@@ -353,6 +399,7 @@ export component AppearanceSection inherits VerticalLayout {
     SectionHeader { text: @tr("APPEARANCE"); }
 
     SettingsCard {
+        highlighted: root.highlighted;
         SettingRow {
             label: @tr("Theme");
 
@@ -383,6 +430,7 @@ export component AppearanceSection inherits VerticalLayout {
 }
 
 export component AdvancedSection inherits VerticalLayout {
+    in property <bool> highlighted: false;
     in property <string> conf-path: "";
     in property <bool> conf-is-custom: false;
     in property <SyncStatus> sync-status: SyncStatus.synced;
@@ -393,7 +441,17 @@ export component AdvancedSection inherits VerticalLayout {
     in-out property <int> setting-save-session-interval: 30;
     in-out property <int> setting-log-level-index: 3; // 0=debug, 1=info, 2=notice, 3=warn, 4=error
 
+    // Software updates (GitHub Releases)
+    in property <string> current-version: "";
+    in-out property <int> pref-update-mode: 1; // 0=off, 1=notify, 2=auto
+    in property <UpdateStatus> update-status: UpdateStatus.idle;
+    in property <string> update-version: "";
+    in property <string> update-detail: "";
+
     callback apply-setting(string, string);
+    callback set-update-mode(int);
+    callback check-for-updates();
+    callback install-update();
     callback open-conf();
     callback open-conf-dir();
     callback pick-conf-path();
@@ -428,10 +486,74 @@ export component AdvancedSection inherits VerticalLayout {
             ? @tr("✕ Line {0}: invalid {1}", conf-error-line, conf-error-key)
             : @tr("✕ Line {0}: syntax error", conf-error-line));
 
+    property <string> update-status-text: update-status == UpdateStatus.checking ? @tr("Checking GitHub Releases…")
+        : update-status == UpdateStatus.up-to-date ? @tr("Up to date (v{0})", current-version)
+        : update-status == UpdateStatus.available ? @tr("New version available: v{0}", update-version)
+        : update-status == UpdateStatus.downloading ? @tr("Downloading v{0}…", update-version)
+        : update-status == UpdateStatus.ready-to-restart ? @tr("v{0} ready — restart to apply", update-version)
+        : update-status == UpdateStatus.failed ? @tr("Update check failed: {0}", update-detail)
+        : @tr("Current version: v{0} · GitHub Releases", current-version);
+
     spacing: Theme.sp-2;
     SectionHeader { text: @tr("ADVANCED CONFIGURATION"); }
 
     SettingsCard {
+        highlighted: root.highlighted;
+
+        SettingRow {
+            label: @tr("Automatic updates");
+            hint: @tr("Choose whether to check GitHub Releases automatically or update manually; user config is preserved");
+
+            FluxSegmented3 {
+                width: 244px;
+                option-0: @tr("Manual");
+                option-1: @tr("Notify");
+                option-2: @tr("Auto");
+                current <=> root.pref-update-mode;
+                selected(idx) => { root.set-update-mode(idx); }
+            }
+        }
+
+        CardDivider {}
+
+        SettingRow {
+            label: @tr("Software version");
+            hint: root.update-status-text;
+
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+
+                VerticalLayout {
+                    alignment: center;
+                    FluxButton {
+                        text: update-status == UpdateStatus.checking
+                            ? @tr("Checking…")
+                            : @tr("Check Now");
+                        icon: @image-url("../../icons/refresh.svg");
+                        has-icon: true;
+                        variant: ButtonVariant.secondary;
+                        compact: true;
+                        enabled: update-status != UpdateStatus.checking
+                            && update-status != UpdateStatus.downloading;
+                        clicked => { root.check-for-updates(); }
+                    }
+                }
+
+                if update-status == UpdateStatus.available || update-status == UpdateStatus.ready-to-restart: VerticalLayout {
+                    alignment: center;
+                    FluxButton {
+                        text: update-status == UpdateStatus.ready-to-restart
+                            ? @tr("Restart & Update")
+                            : @tr("Update to v{0}", update-version);
+                        variant: ButtonVariant.primary;
+                        compact: true;
+                        clicked => { root.install-update(); }
+                    }
+                }
+            }
+        }
+
+        CardDivider {}
         SettingRow {
             label: @tr("Configuration sync status");
 

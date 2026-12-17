@@ -1,16 +1,34 @@
-//! Lightweight native Windows system tray icon (`Shell_NotifyIconW`) with context menu and notifications.
+//! Lightweight native Windows system tray icon (`Shell_NotifyIconW`) with context menu,
+//! live hover tooltip, balloon notifications, and `WM_COPYDATA` single-instance payload receiver.
 
-#[cfg(not(windows))]
 use fluxdl::app::prefs::Lang;
 
+use crate::single_instance::LaunchPayload;
+
 /// Events emitted by the system tray back to the main application.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayAction {
     ShowWindow,
     NewTask,
+    OpenPayload(LaunchPayload),
     ResumeAll,
     PauseAll,
     Quit,
+}
+
+/// Formats the localized tray hover tooltip from current download throughput and active count.
+pub fn format_tray_tooltip(lang: Lang, down_speed: &str, num_active: u64) -> String {
+    if num_active > 0 {
+        match lang {
+            Lang::ZhTw => format!("FluxDL · ↓ {down_speed} · {num_active} 個活動任務"),
+            Lang::En => format!("FluxDL · ↓ {down_speed} · {num_active} active"),
+        }
+    } else {
+        match lang {
+            Lang::ZhTw => "FluxDL · 閒置".to_string(),
+            Lang::En => "FluxDL · Idle".to_string(),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -30,6 +48,8 @@ impl SystemTray {
 
     pub fn set_language(&self, _lang: Lang) {}
 
+    pub fn set_tooltip(&self, _tip: &str) {}
+
     pub fn is_active(&self) -> bool {
         false
     }
@@ -48,6 +68,7 @@ mod imp {
 
     use fluxdl::app::prefs::Lang;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
         NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_ERROR, NIIF_INFO, NIM_ADD, NIM_DELETE,
@@ -58,16 +79,19 @@ mod imp {
         DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_SEPARATOR,
         MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
         SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu,
-        TranslateMessage, WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-        WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+        TranslateMessage, WM_APP, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_LBUTTONDBLCLK,
+        WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
     };
 
-    use super::TrayAction;
-    use crate::single_instance::WAKE_MESSAGE_NAME;
+    use super::{TrayAction, format_tray_tooltip};
+    use crate::single_instance::{
+        COPYDATA_MAGIC, LaunchPayload, MAX_COPYDATA_BYTES, TRAY_WINDOW_CLASS, WAKE_MESSAGE_NAME,
+    };
 
     const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
     const WM_TRAY_NOTIFY: u32 = WM_APP + 2;
     const WM_TRAY_SHUTDOWN: u32 = WM_APP + 3;
+    const WM_TRAY_UPDATE_TIP: u32 = WM_APP + 4;
 
     const CMD_SHOW: usize = 1001;
     const CMD_NEW_TASK: usize = 1002;
@@ -86,6 +110,8 @@ mod imp {
         icon_active: AtomicBool,
         lang: AtomicU8,
         pending_notif: Mutex<Option<PendingNotification>>,
+        last_tip: Mutex<String>,
+        pending_tip: Mutex<Option<String>>,
         callback: Box<dyn Fn(TrayAction) + Send + Sync + 'static>,
         wake_msg: u32,
         taskbar_created_msg: u32,
@@ -109,12 +135,15 @@ mod imp {
 
             let wake_msg = register_msg(WAKE_MESSAGE_NAME);
             let taskbar_created_msg = register_msg("TaskbarCreated");
+            let initial_tip = format_tray_tooltip(initial_lang, "0 B/s", 0);
 
             let state = Arc::new(SharedTrayState {
                 hwnd: AtomicIsize::new(0),
                 icon_active: AtomicBool::new(false),
                 lang: AtomicU8::new(encode_lang(initial_lang)),
                 pending_notif: Mutex::new(None),
+                last_tip: Mutex::new(initial_tip),
+                pending_tip: Mutex::new(None),
                 callback: Box::new(on_action),
                 wake_msg,
                 taskbar_created_msg,
@@ -146,6 +175,36 @@ mod imp {
 
         pub fn set_language(&self, lang: Lang) {
             self.state.lang.store(encode_lang(lang), Ordering::Relaxed);
+        }
+
+        /// Updates the tray icon hover tooltip only when `tip` differs from the last applied text.
+        pub fn set_tooltip(&self, tip: &str) {
+            let changed = match self.state.last_tip.lock() {
+                Ok(mut guard) => {
+                    if guard.as_str() == tip {
+                        false
+                    } else {
+                        guard.clear();
+                        guard.push_str(tip);
+                        true
+                    }
+                }
+                Err(_) => false,
+            };
+            if !changed || !self.is_active() {
+                return;
+            }
+            let hwnd = self.state.hwnd.load(Ordering::Acquire) as HWND;
+            if hwnd.is_null() {
+                return;
+            }
+            if let Ok(mut guard) = self.state.pending_tip.lock() {
+                *guard = Some(tip.to_string());
+            }
+            // SAFETY: Posting custom WM_APP message to our own hidden tray window.
+            unsafe {
+                PostMessageW(hwnd, WM_TRAY_UPDATE_TIP, 0, 0);
+            }
         }
 
         /// Returns `true` when the tray icon is actively registered with the Windows taskbar.
@@ -205,7 +264,7 @@ mod imp {
     }
 
     fn run_tray_loop(state: Arc<SharedTrayState>, ready_tx: std::sync::mpsc::SyncSender<bool>) {
-        let class_name = to_wide("FluxDL_TrayWindow_Class");
+        let class_name = to_wide(TRAY_WINDOW_CLASS);
         let title = to_wide("FluxDL Tray");
 
         // SAFETY: Standard Win32 hidden window registration and message loop.
@@ -245,11 +304,16 @@ mod imp {
             }
 
             state.hwnd.store(hwnd as isize, Ordering::Release);
-            let added = add_tray_icon(hwnd);
+            let initial_tip = state
+                .last_tip
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "FluxDL".to_string());
+            let added = add_tray_icon(hwnd, &initial_tip);
             state.icon_active.store(added, Ordering::Release);
             // Keep the message window running even if Shell_TrayWnd isn't ready yet (e.g. during
             // Windows login auto-start): TaskbarCreated will register the icon once Explorer starts,
-            // and the window also handles single-instance wake-up broadcasts.
+            // and the window also handles single-instance wake-up & WM_COPYDATA forwarding.
             let _ = ready_tx.send(true);
 
             let mut msg: MSG = std::mem::zeroed();
@@ -279,13 +343,41 @@ mod imp {
                 return 0;
             }
             if st.taskbar_created_msg != 0 && msg == st.taskbar_created_msg {
-                let added = unsafe { add_tray_icon(hwnd) };
+                let tip = st
+                    .last_tip
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_else(|_| "FluxDL".to_string());
+                let added = unsafe { add_tray_icon(hwnd, &tip) };
                 st.icon_active.store(added, Ordering::Release);
                 return 0;
             }
         }
 
         match msg {
+            WM_COPYDATA => {
+                if lparam != 0
+                    && let Some(ref st) = state
+                {
+                    // SAFETY: Windows guarantees `lparam` points to a valid `COPYDATASTRUCT`
+                    // for the synchronous duration of `WM_COPYDATA`.
+                    let cds = unsafe { &*(lparam as *const COPYDATASTRUCT) };
+                    let len = cds.cbData as usize;
+                    if cds.dwData == COPYDATA_MAGIC
+                        && !cds.lpData.is_null()
+                        && len > 0
+                        && len <= MAX_COPYDATA_BYTES
+                    {
+                        let bytes =
+                            unsafe { std::slice::from_raw_parts(cds.lpData.cast::<u8>(), len) };
+                        if let Some(payload) = LaunchPayload::decode(bytes) {
+                            (st.callback)(TrayAction::OpenPayload(payload));
+                            return 1;
+                        }
+                    }
+                }
+                0
+            }
             WM_TRAY_CALLBACK => {
                 let mouse_msg = (lparam & 0xFFFF) as u32;
                 match mouse_msg {
@@ -331,6 +423,17 @@ mod imp {
                 }
                 0
             }
+            WM_TRAY_UPDATE_TIP => {
+                if let Some(ref st) = state
+                    && let Ok(mut guard) = st.pending_tip.lock()
+                    && let Some(tip) = guard.take()
+                {
+                    unsafe {
+                        update_tray_tooltip(hwnd, &tip);
+                    }
+                }
+                0
+            }
             WM_TRAY_SHUTDOWN => {
                 unsafe {
                     remove_tray_icon(hwnd);
@@ -356,7 +459,7 @@ mod imp {
         nid
     }
 
-    unsafe fn add_tray_icon(hwnd: HWND) -> bool {
+    unsafe fn add_tray_icon(hwnd: HWND, tip: &str) -> bool {
         let mut nid = unsafe { base_nid(hwnd) };
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY_CALLBACK;
@@ -368,8 +471,17 @@ mod imp {
         } else {
             icon
         };
-        write_wide_buf(&mut nid.szTip, "FluxDL");
+        write_wide_buf(&mut nid.szTip, tip);
         unsafe { Shell_NotifyIconW(NIM_ADD, &raw const nid) != 0 }
+    }
+
+    unsafe fn update_tray_tooltip(hwnd: HWND, tip: &str) {
+        let mut nid = unsafe { base_nid(hwnd) };
+        nid.uFlags = NIF_TIP;
+        write_wide_buf(&mut nid.szTip, tip);
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &raw const nid);
+        }
     }
 
     unsafe fn remove_tray_icon(hwnd: HWND) {
@@ -474,5 +586,24 @@ mod imp {
 
     fn decode_lang(v: u8) -> Lang {
         if v == 1 { Lang::En } else { Lang::ZhTw }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_tooltip_formats_active_and_idle_in_both_languages() {
+        assert_eq!(
+            format_tray_tooltip(Lang::ZhTw, "12.4 MB/s", 2),
+            "FluxDL · ↓ 12.4 MB/s · 2 個活動任務"
+        );
+        assert_eq!(format_tray_tooltip(Lang::ZhTw, "0 B/s", 0), "FluxDL · 閒置");
+        assert_eq!(
+            format_tray_tooltip(Lang::En, "5.2 MB/s", 1),
+            "FluxDL · ↓ 5.2 MB/s · 1 active"
+        );
+        assert_eq!(format_tray_tooltip(Lang::En, "0 B/s", 0), "FluxDL · Idle");
     }
 }

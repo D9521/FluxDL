@@ -16,6 +16,20 @@ pub enum UiEvent {
         downloading: Vec<TaskView>,
         completed: Vec<TaskView>,
     },
+    /// Lightweight speed/active update emitted while hidden in tray (zero task list allocation).
+    TrayStat(GlobalView),
+    /// On-demand task detail response for the Task Detail dialog.
+    TaskDetail(Box<TaskDetailView>),
+    /// Emitted when an on-demand task detail request fails (e.g. GID removed).
+    TaskDetailFailed {
+        gid: String,
+    },
+    /// Progress indicator for public tracker list updating.
+    TrackersUpdating(bool),
+    /// Software self-update status state.
+    UpdateState(UpdateStatus),
+    /// Signals the UI host to gracefully quit so the detached updater can swap binaries and relaunch.
+    RestartForUpdate,
     Backend(BackendState),
     Settings(BTreeMap<&'static str, String>),
     Sync(SyncState),
@@ -33,7 +47,7 @@ pub enum UiEvent {
     ShutdownComplete,
 }
 
-/// Global throughput and queue counters for the bottom status bar.
+/// Global throughput and queue counters for the bottom status bar and tray tooltip.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GlobalView {
     pub down_speed: String,
@@ -81,6 +95,48 @@ pub struct TaskView {
     pub error_message: String,
     /// Original download URI or magnet link for one-click copy / retry.
     pub primary_uri: String,
+    /// Raw byte counters used for accurate sorting and taskbar progress aggregation.
+    pub completed_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bytes: u64,
+}
+
+/// Presentation-ready data for a single file inside a task detail dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaskFileView {
+    pub index: u64,
+    pub name: String,
+    pub size: String,
+    pub completed: String,
+    pub progress: f32,
+    pub percent: String,
+    pub selected: bool,
+}
+
+/// Rich on-demand detail payload queried only when the Task Detail dialog is open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaskDetailView {
+    pub gid: String,
+    pub name: String,
+    pub state: TaskState,
+    pub kind: TaskKind,
+    pub progress: f32,
+    pub percent: String,
+    pub completed: String,
+    pub total: String,
+    pub uploaded: String,
+    pub down_speed: String,
+    pub up_speed: String,
+    pub eta: String,
+    pub connections: u64,
+    pub num_seeders: Option<u64>,
+    pub dir: String,
+    pub path: String,
+    pub primary_uri: String,
+    pub info_hash: String,
+    pub error_code: String,
+    pub error_message: String,
+    pub files: Vec<TaskFileView>,
 }
 
 /// Lifecycle state of the managed `aria2c` backend.
@@ -117,11 +173,50 @@ pub enum SyncState {
     BackendPending,
 }
 
+/// Lifecycle state of the GitHub Releases self-updater.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available {
+        version: String,
+        asset_name: String,
+    },
+    Downloading {
+        version: String,
+    },
+    ReadyToRestart {
+        version: String,
+    },
+    Failed {
+        detail: String,
+    },
+}
+
 /// Transient toast notice codes (rendered into localized text by Slint).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     TaskAdded,
     TaskRetried,
+    FailedRetried { count: usize },
+    FailedCleared { count: usize },
+    TaskPrioritized,
+    FileSelectionApplied,
+    FileSelectionEmpty,
+    FileNotFound,
+    SpeedLimitChanged { limit: String },
+    BrowserRpcConfigured,
+    TrackersUpdating,
+    TrackersUpdated { count: usize },
+    TrackersUpdateFailed { detail: String },
+    UpdateAvailable { version: String },
+    UpdateUpToDate,
+    UpdateDownloading { version: String },
+    UpdateReadyToRestart { version: String },
+    UpdateFailed { detail: String },
+    ActionFailed { detail: String },
     CompletedCleared,
     Copied,
     AddFailed { detail: String },

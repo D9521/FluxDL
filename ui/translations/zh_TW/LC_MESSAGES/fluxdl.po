@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: FluxDL 0.1.3\n"
+"Project-Id-Version: FluxDL 0.1.4\n"
 "Language: zh_TW\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -773,3 +773,273 @@ msgstr "下載後驗證檔案完整性"
 
 msgid "aria2 default"
 msgstr "使用 aria2 預設值"
+
+msgid "Action failed: {0}"
+msgstr "操作失敗：{0}"
+
+msgid "Advanced options"
+msgstr "進階選項"
+
+msgid "All"
+msgstr "全部"
+
+msgid "Apply Selection"
+msgstr "套用勾選"
+
+msgid "Browser RPC configured — restart backend to apply"
+msgstr "已配置瀏覽器接管 RPC，請重啟後端以套用"
+
+msgid "Browser RPC configured. Click \"Restart Backend\" below, then copy the endpoint and secret into your extension (e.g. Aria2 Explorer)."
+msgstr "瀏覽器接管設定已完成。請點擊下方「重啟後端」，再將 RPC 端點與密鑰複製到瀏覽器擴充功能（如 Aria2 Explorer）。"
+
+msgid "Browser extension takeover"
+msgstr "一鍵配置瀏覽器接管"
+
+msgid "Clear Failed"
+msgstr "清除失敗"
+
+msgid "Cleared {0} failed task(s)"
+msgstr "已清除 {0} 個失敗任務"
+
+msgid "Connections"
+msgstr "連線數"
+
+msgid "Cookie"
+msgstr "Cookie"
+
+msgid "Copy path"
+msgstr "複製路徑"
+
+msgid "Custom filename"
+msgstr "自訂檔名"
+
+msgid "Default"
+msgstr "預設"
+
+msgid "Details"
+msgstr "詳情"
+
+msgid "Download Speed"
+msgstr "下載速度"
+
+msgid "Download speed limit removed"
+msgstr "已取消全域下載限速"
+
+msgid "Download speed limited to {0}"
+msgstr "已設定全域下載限速為 {0}"
+
+msgid "Downloaded / Total"
+msgstr "已下載 / 總大小"
+
+msgid "Downloading"
+msgstr "下載中"
+
+msgid "ETA"
+msgstr "剩餘時間"
+
+msgid "Enable Browser Setup"
+msgstr "一鍵啟用瀏覽器接管設定"
+
+msgid "Failed"
+msgstr "失敗"
+
+msgid "Failed to update trackers: {0}"
+msgstr "更新公開 Trackers 失敗：{0}"
+
+msgid "Fetching public BitTorrent trackers…"
+msgstr "正在更新公開 BitTorrent Trackers…"
+
+msgid "File #{0}"
+msgstr "檔案 #{0}"
+
+msgid "File selection updated"
+msgstr "已套用檔案選擇"
+
+msgid "Files ({0})"
+msgstr "檔案清單（{0}）"
+
+msgid "Limit {0}"
+msgstr "限速 {0}"
+
+msgid "Local file not found; it may have been moved or deleted"
+msgstr "找不到本機檔案，可能已移動或刪除"
+
+msgid "Move to top"
+msgstr "置頂優先"
+
+msgid "Moved task to top of queue"
+msgstr "已將任務移至佇列最前"
+
+msgid "Name"
+msgstr "名稱"
+
+msgid "No matching settings"
+msgstr "找不到相符的設定項目"
+
+msgid "One-click setup: enables CORS and generates a fixed 24-character RPC secret"
+msgstr "自動開啟 CORS 跨域存取，若尚未設定密鑰將自動產生固定 24 碼 RPC 密鑰"
+
+msgid "Open Folder"
+msgstr "開啟資料夾"
+
+msgid "Paused"
+msgstr "已暫停"
+
+msgid "Progress"
+msgstr "進度"
+
+msgid "Quick Speed Limit"
+msgstr "快捷下載限速"
+
+msgid "RESULTS"
+msgstr "搜尋結果"
+
+msgid "Recent:"
+msgstr "最近："
+
+msgid "Redownload"
+msgstr "重新下載"
+
+msgid "Referer"
+msgstr "Referer"
+
+msgid "Retried {0} failed task(s)"
+msgstr "已重新開始 {0} 個失敗任務"
+
+msgid "Retry Failed"
+msgstr "重試全部失敗"
+
+msgid "Save path"
+msgstr "儲存路徑"
+
+msgid "Search settings…"
+msgstr "搜尋設定關鍵字…"
+
+msgid "Seeders"
+msgstr "做種數"
+
+msgid "Select at least one file to download"
+msgstr "請至少勾選 1 個檔案進行下載"
+
+msgid "Single URL only (e.g. archive.zip)"
+msgstr "僅單一連結適用（例如 archive.zip）"
+
+msgid "Size"
+msgstr "大小"
+
+msgid "Sort"
+msgstr "排序"
+
+msgid "Speed"
+msgstr "速度"
+
+msgid "Task Details"
+msgstr "任務詳情"
+
+msgid "Task proxy"
+msgstr "單任務代理"
+
+msgid "Try a different filter or search keyword."
+msgstr "請嘗試其他狀態篩選或搜尋關鍵字。"
+
+msgid "Unlimited (0)"
+msgstr "不限速 (0)"
+
+msgid "Update Public Trackers"
+msgstr "一鍵更新公開 Trackers"
+
+msgid "Updated {0} public BitTorrent trackers"
+msgstr "已成功更新 {0} 筆公開 BitTorrent Trackers"
+
+msgid "Updating Trackers…"
+msgstr "更新中…"
+
+msgid "Upload Speed"
+msgstr "上傳速度"
+
+msgid "Uploaded"
+msgstr "已上傳"
+
+msgid "Waiting"
+msgstr "等待中"
+
+msgid "{0} · {1} / {2}"
+msgstr "{0} · {1} / {2}"
+
+msgid "Auto"
+msgstr "自動更新"
+
+msgid "Automatic updates"
+msgstr "自動更新"
+
+msgid "Check Now"
+msgstr "檢查更新"
+
+msgid "Checking GitHub Releases…"
+msgstr "正在查詢 GitHub Releases…"
+
+msgid "Checking…"
+msgstr "檢查中…"
+
+msgid "Choose whether to check GitHub Releases automatically or update manually; user config is preserved"
+msgstr "可自由選擇僅手動檢查、自動檢查提示，或自動從 GitHub 拉取最新版覆蓋更新（完整保留個人配置）"
+
+msgid "Current version: v{0} · GitHub Releases"
+msgstr "目前版本：v{0} · 來源 GitHub Releases"
+
+msgid "Downloading FluxDL v{0} from GitHub…"
+msgstr "正在從 GitHub 下載 FluxDL v{0}…"
+
+msgid "Downloading FluxDL v{0}…"
+msgstr "正在下載 FluxDL v{0}…"
+
+msgid "Downloading v{0}…"
+msgstr "正在下載 v{0}…"
+
+msgid "FluxDL v{0} downloaded — restart to apply"
+msgstr "FluxDL v{0} 已下載完成，點擊重啟即可套用更新"
+
+msgid "FluxDL v{0} is available on GitHub (current: v{1})."
+msgstr "GitHub 已發佈新版 FluxDL v{0}（目前版本：v{1}）。"
+
+msgid "FluxDL v{0} is downloaded and ready to install."
+msgstr "FluxDL v{0} 已下載完成並通過校驗，隨時可重啟覆蓋安裝。"
+
+msgid "Manual"
+msgstr "僅手動"
+
+msgid "New version FluxDL v{0} is available"
+msgstr "發現新版 FluxDL v{0}"
+
+msgid "New version available: v{0}"
+msgstr "發現新版本：v{0}"
+
+msgid "Notify"
+msgstr "自動提示"
+
+msgid "Restart & Update"
+msgstr "重啟並更新"
+
+msgid "Software version"
+msgstr "軟體版本與更新"
+
+msgid "Up to date (v{0})"
+msgstr "已是最新版本（v{0}）"
+
+msgid "Update Now"
+msgstr "立即更新"
+
+msgid "Update check failed: {0}"
+msgstr "檢查更新失敗：{0}"
+
+msgid "Update failed: {0}"
+msgstr "更新失敗：{0}"
+
+msgid "Update to v{0}"
+msgstr "更新至 v{0}"
+
+msgid "You are already running the latest version"
+msgstr "目前已是最新版本"
+
+msgid "v{0} ready — restart to apply"
+msgstr "v{0} 已就緒，點擊重啟以套用更新"

@@ -3,9 +3,16 @@ import { FluxButton, FluxIconButton, ButtonVariant } from "controls.slint";
 
 component CompactSearchField inherits Rectangle {
     in-out property <string> text: "";
+    in property <int> focus-seq: 0;
     callback edited(string);
 
-    width: 196px;
+    changed focus-seq => {
+        if focus-seq > 0 {
+            search-input.focus();
+        }
+    }
+
+    width: 184px;
     height: 28px;
     border-radius: Theme.radius-sm;
     border-width: 1px;
@@ -75,13 +82,22 @@ export component Toolbar inherits Rectangle {
     in property <NavPage> current-page: NavPage.downloads;
     in property <bool> has-downloads: false;
     in property <bool> has-completed: false;
+    in property <int> failed-count: 0;
     in property <bool> backend-connected: false;
     in-out property <string> search-query: "";
     callback search-changed(string);
     callback new-task();
     callback resume-all();
     callback pause-all();
+    callback retry-all-failed();
+    callback clear-failed();
     callback request-clear-completed();
+
+    property <int> search-focus-seq: 0;
+
+    public function focus-search() {
+        root.search-focus-seq += 1;
+    }
 
     height: 54px;
     background: Theme.bg;
@@ -114,6 +130,7 @@ export component Toolbar inherits Rectangle {
             alignment: center;
             CompactSearchField {
                 text <=> root.search-query;
+                focus-seq: root.search-focus-seq;
                 edited(q) => { root.search-changed(q); }
             }
         }
@@ -121,6 +138,33 @@ export component Toolbar inherits Rectangle {
         if current-page == NavPage.downloads: HorizontalLayout {
             spacing: Theme.sp-2;
             alignment: end;
+
+            // U6: Contextual failed-task batch controls
+            if failed-count > 0: VerticalLayout {
+                alignment: center;
+                FluxButton {
+                    text: @tr("Retry Failed");
+                    icon: @image-url("../icons/refresh.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.secondary;
+                    compact: true;
+                    enabled: backend-connected;
+                    clicked => { root.retry-all-failed(); }
+                }
+            }
+
+            if failed-count > 0: VerticalLayout {
+                alignment: center;
+                FluxButton {
+                    text: @tr("Clear Failed");
+                    icon: @image-url("../icons/trash.svg");
+                    has-icon: true;
+                    variant: ButtonVariant.secondary;
+                    compact: true;
+                    enabled: backend-connected;
+                    clicked => { root.clear-failed(); }
+                }
+            }
 
             VerticalLayout {
                 alignment: center;

@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod bridge_sync;
 mod single_instance;
+mod taskbar;
 mod tray;
 
 #[allow(clippy::all)]
@@ -23,15 +25,16 @@ use fluxdl::app::prefs::{Lang, ThemeMode, load_prefs};
 use fluxdl::config_sync::template::resolve_data_dir;
 use fluxdl::platform;
 use slint::{
-    CloseRequestResponse, ComponentHandle, LogicalSize, SharedString, Timer, TimerMode, Weak,
-    WindowSize,
+    CloseRequestResponse, ComponentHandle, LogicalSize, Timer, TimerMode, Weak, WindowSize,
 };
 use tokio::sync::mpsc;
 
 use bridge::{
-    SharedUiState, SlintUiSink, apply_bundled_language, hydrate_window_from_state,
-    release_hidden_ui_caches, wire_window,
+    SharedUiState, SlintUiSink, apply_bundled_language, apply_launch_payload_to_window,
+    hydrate_window_from_state, release_hidden_ui_caches, wire_window,
 };
+use single_instance::{LaunchPayload, parse_cli_args};
+use taskbar::compute_taskbar_progress;
 use tray::{SystemTray, TrayAction};
 use ui_gen::{MainWindow, NavPage, Theme};
 
@@ -73,13 +76,15 @@ impl WindowHost {
     fn show_window(
         self: &Rc<Self>,
         open_new_task: bool,
-        prefill_urls: Option<String>,
+        payload: Option<LaunchPayload>,
     ) -> Result<(), slint::PlatformError> {
         self.cancel_background_timers();
 
         if let Some(win) = self.window.borrow().as_ref() {
             restore_window(win);
-            apply_new_task_request(win, open_new_task, prefill_urls);
+            taskbar::attach_ui_thread_window();
+            self.sync_taskbar_from_state();
+            apply_new_task_request(win, open_new_task, payload, &self.shared);
             return Ok(());
         }
 
@@ -162,12 +167,26 @@ impl WindowHost {
 
         let _ = self.cmd_tx.send(Command::SetUiVisible(true));
         win.show()?;
-        apply_new_task_request(&win, open_new_task, prefill_urls);
+        taskbar::attach_ui_thread_window();
+        self.sync_taskbar_from_state();
+        apply_new_task_request(&win, open_new_task, payload, &self.shared);
         *self.window.borrow_mut() = Some(win);
         Ok(())
     }
 
+    fn sync_taskbar_from_state(&self) {
+        let state = {
+            let g = self
+                .shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            compute_taskbar_progress(&g.raw_downloading)
+        };
+        taskbar::update_ui_thread(state);
+    }
+
     fn hide_to_tray(self: &Rc<Self>) {
+        taskbar::clear_ui_thread();
         if let Some(win) = self.window.borrow().as_ref() {
             persist_window_state(win, &self.shared, &self.cmd_tx);
             let _ = win.hide();
@@ -196,6 +215,7 @@ impl WindowHost {
 
     fn quit(self: &Rc<Self>) {
         self.cancel_background_timers();
+        taskbar::clear_ui_thread();
         if let Some(win) = self.window.borrow().as_ref() {
             persist_window_state(win, &self.shared, &self.cmd_tx);
             let _ = win.hide();
@@ -221,18 +241,17 @@ fn main() {
 }
 
 fn run_app() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = parse_cli_args(std::env::args().skip(1));
+
     // Enforce single instance unless running in explicit isolated test mode (`--allow-multiple`).
-    let allow_multiple = std::env::args().any(|a| a == "--allow-multiple");
-    let _single_guard = if allow_multiple {
+    let _single_guard = if cli.allow_multiple {
         None
     } else {
-        match single_instance::acquire_or_wake_existing() {
+        match single_instance::acquire_or_wake_existing(&cli.payload) {
             Some(guard) => Some(guard),
             None => return Ok(()),
         }
     };
-
-    let start_minimized = std::env::args().any(|a| a == "--minimized");
 
     select_renderer()?;
 
@@ -242,6 +261,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
+    fluxdl::app::updater::cleanup_old_update_artifacts(&exe_dir);
 
     let data_dir = resolve_data_dir(&exe_dir);
     let download_dir = dirs::download_dir().unwrap_or_else(|| data_dir.join("downloads"));
@@ -256,9 +276,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(default_conf_path);
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let initial_payload = (!cli.payload.is_empty()).then_some(cli.payload);
     let shared_state = Arc::new(Mutex::new(SharedUiState::new(
         prefs.clone(),
         initial_conf_path,
+        initial_payload.clone(),
     )));
     let tray_slot: Arc<Mutex<Option<SystemTray>>> = Arc::new(Mutex::new(None));
     let weak_slot: Arc<Mutex<Option<Weak<MainWindow>>>> = Arc::new(Mutex::new(None));
@@ -304,6 +326,13 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     });
                 }
+                TrayAction::OpenPayload(payload) => {
+                    UI_HOST.with(|cell| {
+                        if let Some(h) = cell.borrow().as_ref() {
+                            let _ = h.show_window(true, Some(payload));
+                        }
+                    });
+                }
                 TrayAction::ResumeAll => {
                     let _ = tx.send(Command::ResumeAll);
                 }
@@ -325,10 +354,22 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    let on_restart_for_update: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {
+        let _ = slint::invoke_from_event_loop(|| {
+            UI_HOST.with(|cell| {
+                if let Some(h) = cell.borrow().as_ref() {
+                    h.quit();
+                }
+            });
+        });
+    });
+
     let sink = SlintUiSink::new(
         Arc::clone(&weak_slot),
         Arc::clone(&shared_state),
         Arc::clone(&tray_slot),
+        cmd_tx.clone(),
+        on_restart_for_update,
     );
     let controller_cfg = ControllerConfig {
         data_dir,
@@ -392,12 +433,16 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                 .as_ref()
                 .is_some_and(MainWindow::get_new_task_open);
             if !already_open {
-                let _ = host_ref.show_window(true, Some(urls));
+                let payload = LaunchPayload {
+                    urls: urls.lines().map(str::to_string).collect(),
+                    torrent_path: None,
+                };
+                let _ = host_ref.show_window(true, Some(payload));
             }
         });
     }
 
-    if start_minimized && host.has_active_tray() {
+    if cli.start_minimized && initial_payload.is_none() && host.has_active_tray() {
         let _ = cmd_tx.send(Command::SetUiVisible(false));
         host.schedule_memory_trim(Duration::from_millis(500));
     } else {
@@ -408,6 +453,7 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     slint::run_event_loop_until_quit()?;
 
     // Release UI-thread window and thread-local references cleanly before exit.
+    taskbar::clear_ui_thread();
     *host.window.borrow_mut() = None;
     host.cancel_background_timers();
     *host.shutdown_timer.borrow_mut() = None;
@@ -428,10 +474,24 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn apply_new_task_request(win: &MainWindow, open_new_task: bool, prefill_urls: Option<String>) {
-    if let Some(urls) = prefill_urls {
-        win.set_new_task_uris_text(SharedString::from(urls));
-        win.set_new_task_open(true);
+fn apply_new_task_request(
+    win: &MainWindow,
+    open_new_task: bool,
+    payload: Option<LaunchPayload>,
+    shared: &Arc<Mutex<SharedUiState>>,
+) {
+    if let Some(p) = payload
+        && !p.is_empty()
+    {
+        let connected = shared
+            .lock()
+            .ok()
+            .is_some_and(|g| matches!(g.last_backend, BackendState::Connected { .. }));
+        if connected {
+            apply_launch_payload_to_window(win, &p);
+        } else if let Ok(mut g) = shared.lock() {
+            g.pending_launch_payload = Some(p);
+        }
     } else if open_new_task {
         win.invoke_open_new_task_dialog();
     }

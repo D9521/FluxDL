@@ -1,4 +1,4 @@
-import { Theme, BackendStatus, SyncStatus, ConfErrorKind } from "../theme.slint";
+import { Theme, BackendStatus, SyncStatus, ConfErrorKind, UpdateStatus } from "../theme.slint";
 import { FluxButton, FluxIconButton, ButtonVariant } from "controls.slint";
 
 export component GlobalBanner inherits Rectangle {
@@ -10,24 +10,39 @@ export component GlobalBanner inherits Rectangle {
     in property <string> conf-error-key: "";
     in-out property <bool> dismissed: false;
 
+    in property <string> current-version: "";
+    in property <UpdateStatus> update-status: UpdateStatus.idle;
+    in property <string> update-version: "";
+    in-out property <bool> update-dismissed: false;
+
     callback retry-backend();
     callback open-conf();
+    callback install-update();
 
     property <bool> is-backend-issue: backend-status == BackendStatus.not-found
         || backend-status == BackendStatus.start-failed
         || backend-status == BackendStatus.disconnected;
     property <bool> is-conf-issue: sync-status == SyncStatus.conf-error;
-    property <bool> visible-banner: !dismissed && (is-backend-issue || is-conf-issue);
+    property <bool> show-error-banner: !dismissed && (is-backend-issue || is-conf-issue);
+    property <bool> is-update-notice: update-status == UpdateStatus.available
+        || update-status == UpdateStatus.downloading
+        || update-status == UpdateStatus.ready-to-restart;
+    property <bool> show-update-banner: !show-error-banner && !update-dismissed && is-update-notice;
+    property <bool> visible-banner: show-error-banner || show-update-banner;
 
     height: visible-banner ? 46px : 0px;
     clip: true;
-    background: is-backend-issue ? Theme.danger-soft : Theme.warning-soft;
+    background: show-error-banner
+        ? (is-backend-issue ? Theme.danger-soft : Theme.warning-soft)
+        : Theme.accent-soft;
 
     if visible-banner: Rectangle {
         y: parent.height - 1px;
         width: parent.width;
         height: 1px;
-        background: is-backend-issue ? Theme.danger : Theme.warning;
+        background: show-error-banner
+            ? (is-backend-issue ? Theme.danger : Theme.warning)
+            : Theme.accent;
         opacity: 0.25;
     }
 
@@ -41,7 +56,7 @@ export component GlobalBanner inherits Rectangle {
             ? @tr("aria2.conf line {0}: comments must start at column 1. Previous settings kept.", conf-error-line)
         : @tr("aria2.conf has a syntax error. Previous settings kept.");
 
-    property <string> message: backend-status == BackendStatus.not-found
+    property <string> error-message: backend-status == BackendStatus.not-found
             ? @tr("aria2c executable was not found. Install aria2 or place aria2c.exe next to FluxDL.")
         : backend-status == BackendStatus.start-failed
             ? (backend-detail != ""
@@ -51,6 +66,12 @@ export component GlobalBanner inherits Rectangle {
             ? @tr("Connection to aria2c was lost.")
         : conf-message;
 
+    property <string> update-message: update-status == UpdateStatus.downloading
+            ? @tr("Downloading FluxDL v{0} from GitHub…", update-version)
+        : update-status == UpdateStatus.ready-to-restart
+            ? @tr("FluxDL v{0} is downloaded and ready to install.", update-version)
+        : @tr("FluxDL v{0} is available on GitHub (current: v{1}).", update-version, current-version);
+
     if visible-banner: HorizontalLayout {
         padding-left: Theme.sp-5;
         padding-right: Theme.sp-3;
@@ -58,15 +79,17 @@ export component GlobalBanner inherits Rectangle {
 
         Text {
             horizontal-stretch: 1;
-            text: message;
-            color: is-backend-issue ? Theme.danger : Theme.warning;
+            text: show-error-banner ? error-message : update-message;
+            color: show-error-banner
+                ? (is-backend-issue ? Theme.danger : Theme.warning)
+                : Theme.accent;
             font-size: Theme.fs-sm;
             font-weight: 500;
             vertical-alignment: center;
             overflow: elide;
         }
 
-        if is-conf-issue || backend-status == BackendStatus.start-failed: VerticalLayout {
+        if show-error-banner && (is-conf-issue || backend-status == BackendStatus.start-failed): VerticalLayout {
             alignment: center;
             FluxButton {
                 text: @tr("Open aria2.conf");
@@ -76,7 +99,7 @@ export component GlobalBanner inherits Rectangle {
             }
         }
 
-        if is-backend-issue: VerticalLayout {
+        if show-error-banner && is-backend-issue: VerticalLayout {
             alignment: center;
             FluxButton {
                 text: @tr("Retry");
@@ -86,11 +109,29 @@ export component GlobalBanner inherits Rectangle {
             }
         }
 
+        if show-update-banner && (update-status == UpdateStatus.available || update-status == UpdateStatus.ready-to-restart): VerticalLayout {
+            alignment: center;
+            FluxButton {
+                text: update-status == UpdateStatus.ready-to-restart
+                    ? @tr("Restart & Update")
+                    : @tr("Update Now");
+                variant: ButtonVariant.primary;
+                compact: true;
+                clicked => { root.install-update(); }
+            }
+        }
+
         VerticalLayout {
             alignment: center;
             FluxIconButton {
                 icon: @image-url("../icons/close.svg");
-                clicked => { root.dismissed = true; }
+                clicked => {
+                    if show-error-banner {
+                        root.dismissed = true;
+                    } else {
+                        root.update-dismissed = true;
+                    }
+                }
             }
         }
     }

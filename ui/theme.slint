@@ -51,10 +51,37 @@ export enum ConfErrorKind {
     bad-value,
 }
 
+export enum UpdateStatus {
+    idle,
+    checking,
+    up-to-date,
+    available,
+    downloading,
+    ready-to-restart,
+    failed,
+}
+
 export enum NoticeKind {
     none,
     task-added,
     task-retried,
+    failed-retried,
+    failed-cleared,
+    task-prioritized,
+    file-selection-applied,
+    file-selection-empty,
+    file-not-found,
+    speed-limit-changed,
+    browser-rpc-configured,
+    trackers-updating,
+    trackers-updated,
+    trackers-update-failed,
+    update-available,
+    update-up-to-date,
+    update-downloading,
+    update-ready-to-restart,
+    update-failed,
+    action-failed,
     completed-cleared,
     copied,
     add-failed,
@@ -65,6 +92,60 @@ export enum NoticeKind {
     sleep-triggered,
     shutdown-scheduled,
     shutdown-cancelled,
+}
+
+export struct RecentDirItem {
+    label: string,
+    path: string,
+}
+
+export struct NewTaskOptionsData {
+    out-filename: string,
+    referer: string,
+    cookie: string,
+    proxy: string,
+    max-conn: string,
+}
+
+export struct TaskFileRowData {
+    index: int,
+    name: string,
+    size: string,
+    completed: string,
+    progress: float,
+    percent: string,
+    selected: bool,
+}
+
+export struct TaskDetailData {
+    loaded: bool,
+    gid: string,
+    name: string,
+    state: TaskState,
+    kind: TaskKind,
+    progress: float,
+    percent: string,
+    completed: string,
+    total: string,
+    uploaded: string,
+    down-speed: string,
+    up-speed: string,
+    eta: string,
+    connections: int,
+    num-seeders: int,
+    has-seeders: bool,
+    dir: string,
+    path: string,
+    primary-uri: string,
+    info-hash: string,
+    error-code: string,
+    error-message: string,
+}
+
+export struct SettingSearchHit {
+    title: string,
+    category: string,
+    section-index: int,
 }
 
 export struct TaskRowData {

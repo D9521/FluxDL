@@ -8,10 +8,13 @@ export component TaskRow inherits Rectangle {
     callback pause(string);
     callback resume(string);
     callback retry(string);
+    callback prioritize(string);
+    callback redownload(string, string);
     callback copy-link(string);
+    callback copy-path(string);
     callback open-file(string);
     callback reveal-folder(string, string);
-    callback show-error(TaskRowData);
+    callback show-details(TaskRowData);
     callback request-delete(string, string);
 
     height: is-completed-page ? 56px : 68px;
@@ -19,18 +22,30 @@ export component TaskRow inherits Rectangle {
     background: row-hovered ? Theme.surface-hover : transparent;
     animate background { duration: Theme.anim; }
 
+    property <bool> can-prioritize: !is-completed-page
+        && (task.state == TaskState.waiting || task.state == TaskState.paused);
+    property <bool> can-redownload: is-completed-page && task.primary-uri != "";
+    property <bool> can-copy-path: is-completed-page && task.path != "";
+
     property <bool> row-hovered: row-touch.has-hover
-        || btn-error.has-hover
+        || btn-details.has-hover
+        || btn-prioritize.has-hover
         || btn-primary.has-hover
+        || btn-redownload.has-hover
+        || btn-copy-path.has-hover
         || btn-copy.has-hover
         || btn-folder.has-hover
         || btn-delete.has-hover;
 
-    property <string> hover-tip: btn-error.has-hover ? @tr("Error details")
+    property <string> hover-tip: btn-details.has-hover
+            ? (task.state == TaskState.error ? @tr("Error details") : @tr("Details"))
+        : btn-prioritize.has-hover ? @tr("Move to top")
         : btn-primary.has-hover ? (is-completed-page ? @tr("Open file")
             : task.state == TaskState.error ? @tr("Retry")
             : (task.state == TaskState.active || task.state == TaskState.waiting) ? @tr("Pause")
             : @tr("Resume"))
+        : btn-redownload.has-hover ? @tr("Redownload")
+        : btn-copy-path.has-hover ? @tr("Copy path")
         : btn-copy.has-hover ? @tr("Copy link")
         : btn-folder.has-hover ? @tr("Open folder")
         : btn-delete.has-hover ? @tr("Delete")
@@ -81,12 +96,14 @@ export component TaskRow inherits Rectangle {
         mouse-cursor: (is-completed-page || task.state == TaskState.error) ? pointer : default;
         clicked => {
             if !is-completed-page && task.state == TaskState.error {
-                root.show-error(task);
+                root.show-details(task);
             }
         }
         double-clicked => {
             if is-completed-page {
                 root.open-file(task.path);
+            } else {
+                root.show-details(task);
             }
         }
     }
@@ -188,15 +205,22 @@ export component TaskRow inherits Rectangle {
             animate opacity { duration: Theme.anim; }
 
             HorizontalLayout {
-                spacing: 4px;
+                spacing: 3px;
                 alignment: end;
 
-                btn-error := FluxIconButton {
-                    visible: !is-completed-page && task.state == TaskState.error;
-                    width: (!is-completed-page && task.state == TaskState.error) ? 28px : 0px;
-                    icon: @image-url("../icons/alert-circle.svg");
-                    danger: true;
-                    clicked => { root.show-error(task); }
+                btn-details := FluxIconButton {
+                    icon: task.state == TaskState.error
+                        ? @image-url("../icons/alert-circle.svg")
+                        : @image-url("../icons/info.svg");
+                    danger: task.state == TaskState.error;
+                    clicked => { root.show-details(task); }
+                }
+
+                btn-prioritize := FluxIconButton {
+                    visible: root.can-prioritize;
+                    width: root.can-prioritize ? 28px : 0px;
+                    icon: @image-url("../icons/arrow-up.svg");
+                    clicked => { root.prioritize(task.gid); }
                 }
 
                 btn-primary := FluxIconButton {
@@ -218,10 +242,24 @@ export component TaskRow inherits Rectangle {
                     }
                 }
 
+                btn-redownload := FluxIconButton {
+                    visible: root.can-redownload;
+                    width: root.can-redownload ? 28px : 0px;
+                    icon: @image-url("../icons/refresh.svg");
+                    clicked => { root.redownload(task.primary-uri, task.dir); }
+                }
+
+                btn-copy-path := FluxIconButton {
+                    visible: root.can-copy-path;
+                    width: root.can-copy-path ? 28px : 0px;
+                    icon: @image-url("../icons/copy.svg");
+                    clicked => { root.copy-path(task.path); }
+                }
+
                 btn-copy := FluxIconButton {
                     visible: task.primary-uri != "";
                     width: task.primary-uri != "" ? 28px : 0px;
-                    icon: @image-url("../icons/copy.svg");
+                    icon: @image-url("../icons/link.svg");
                     clicked => { root.copy-link(task.primary-uri); }
                 }
 

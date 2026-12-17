@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, SyncStatus, ConfErrorKind } from "../theme.slint";
+import { Theme, SyncStatus, ConfErrorKind, SettingSearchHit, UpdateStatus } from "../theme.slint";
+import { FluxIconButton } from "../components/controls.slint";
 import { CategoryNavItem } from "settings/common.slint";
 import { DownloadsSection, SpeedLimitsSection } from "settings/downloads_speed.slint";
 import { NetworkSection, BitTorrentSection } from "settings/network_bt.slint";
@@ -49,6 +50,7 @@ export component SettingsPage inherits Rectangle {
     in-out property <bool> setting-bt-save-metadata: false;
     in-out property <bool> setting-bt-force-encryption: false;
     in-out property <string> setting-bt-tracker: "";
+    in property <bool> updating-trackers: false;
 
     // Aria2 RPC settings
     in-out property <string> setting-rpc-port: "6800";
@@ -79,17 +81,36 @@ export component SettingsPage inherits Rectangle {
     in property <string> conf-error-key: "";
     in-out property <int> setting-save-session-interval: 30;
     in-out property <int> setting-log-level-index: 3;
+    in property <string> current-version: "";
+    in-out property <int> pref-update-mode: 1;
+    in property <UpdateStatus> update-status: UpdateStatus.idle;
+    in property <string> update-version: "";
+    in property <string> update-detail: "";
     in property <int> validation-reset-seq: 0;
+
+    // U14: Settings keyword search
+    in-out property <string> settings-search-query: "";
+    in property <[SettingSearchHit]> settings-search-results: [];
+    in property <int> search-focus-seq: 0;
 
     changed validation-reset-seq => {
         root.clear-validation-errors();
     }
 
+    changed search-focus-seq => {
+        if search-focus-seq > 0 {
+            settings-search-input.focus();
+        }
+    }
+
     // Validation & callbacks
     pure callback validate-setting(string, string) -> bool;
+    callback settings-search-changed(string);
     callback pick-download-dir();
     callback apply-setting(string, string);
     callback generate-rpc-secret();
+    callback enable-browser-integration();
+    callback update-public-trackers();
     callback copy-text(string);
     callback set-close-to-tray(bool);
     callback set-autostart(bool);
@@ -98,6 +119,9 @@ export component SettingsPage inherits Rectangle {
     callback set-watch-clipboard(bool);
     callback set-default-delete-files(bool);
     callback set-after-all-done(int);
+    callback set-update-mode(int);
+    callback check-for-updates();
+    callback install-update();
     callback cancel-shutdown();
     callback set-theme-mode(int);
     callback set-language(int);
@@ -108,11 +132,21 @@ export component SettingsPage inherits Rectangle {
     callback reload-conf();
     callback restart-backend();
 
-    // Settings category sidebar navigation & scroll-spy state
+    // Settings category sidebar navigation, scroll-spy & jump-highlight state
     property <int> active-section: 0;
+    property <int> highlighted-section: -1;
     property <length> last-jump-content-y: 0px;
     property <bool> has-jumped: false;
     property <length> max-scroll: Math.max(0px, settings-scroll.content-height - settings-scroll.visible-height);
+
+    highlight-timer := Timer {
+        interval: 1600ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.highlighted-section = -1;
+        }
+    }
 
     public function clear-validation-errors() {
         sec-downloads.clear-validation-errors();
@@ -127,6 +161,29 @@ export component SettingsPage inherits Rectangle {
         root.last-jump-content-y = -Math.clamp(section-y - Theme.sp-5, 0px, root.max-scroll);
         root.has-jumped = true;
         settings-scroll.content-y = root.last-jump-content-y;
+    }
+
+    function jump-and-highlight(idx: int) {
+        if idx == 0 {
+            root.jump-to-section(0, 0px);
+        } else if idx == 1 {
+            root.jump-to-section(1, sec-speed.y);
+        } else if idx == 2 {
+            root.jump-to-section(2, sec-network.y);
+        } else if idx == 3 {
+            root.jump-to-section(3, sec-bt.y);
+        } else if idx == 4 {
+            root.jump-to-section(4, sec-rpc.y);
+        } else if idx == 5 {
+            root.jump-to-section(5, sec-behavior.y);
+        } else if idx == 6 {
+            root.jump-to-section(6, sec-appearance.y);
+        } else {
+            root.jump-to-section(7, sec-advanced.y);
+        }
+        root.highlighted-section = idx;
+        highlight-timer.running = false;
+        highlight-timer.running = true;
     }
 
     function on-settings-scrolled() {
@@ -160,9 +217,9 @@ export component SettingsPage inherits Rectangle {
     background: Theme.bg;
 
     HorizontalLayout {
-        // Settings category quick-navigation column
+        // Settings category quick-navigation column with U14 keyword search
         Rectangle {
-            width: 164px;
+            width: 184px;
             background: Theme.bg;
 
             Rectangle {
@@ -175,76 +232,217 @@ export component SettingsPage inherits Rectangle {
             VerticalLayout {
                 padding-left: Theme.sp-3;
                 padding-right: Theme.sp-3;
-                padding-top: Theme.sp-5;
+                padding-top: Theme.sp-4;
                 padding-bottom: Theme.sp-4;
                 spacing: 4px;
                 alignment: start;
 
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-bottom: 6px;
-                    Text {
-                        text: @tr("CATEGORIES");
-                        color: Theme.text-3;
-                        font-size: Theme.fs-xs;
-                        font-weight: 600;
+                // U14: Bilingual settings search input
+                Rectangle {
+                    height: 28px;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: settings-search-input.has-focus ? Theme.accent : Theme.border;
+                    background: Theme.input-bg;
+                    animate border-color { duration: Theme.anim; }
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 4px;
+                        spacing: 6px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                source: @image-url("../icons/search.svg");
+                                width: 12px;
+                                height: 12px;
+                                colorize: Theme.text-3;
+                            }
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            clip: true;
+
+                            if root.settings-search-query == "": Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: @tr("Search settings…");
+                                color: Theme.text-3;
+                                font-size: Theme.fs-xs;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            settings-search-input := TextInput {
+                                width: parent.width;
+                                height: parent.height;
+                                text <=> root.settings-search-query;
+                                color: Theme.text;
+                                font-size: Theme.fs-xs;
+                                vertical-alignment: center;
+                                single-line: true;
+                                selection-background-color: Theme.accent-soft;
+                                selection-foreground-color: Theme.text;
+                                edited => { root.settings-search-changed(self.text); }
+                            }
+                        }
+
+                        if root.settings-search-query != "": VerticalLayout {
+                            alignment: center;
+                            FluxIconButton {
+                                width: 18px;
+                                height: 18px;
+                                icon: @image-url("../icons/close.svg");
+                                clicked => {
+                                    root.settings-search-query = "";
+                                    root.settings-search-changed("");
+                                }
+                            }
+                        }
                     }
                 }
 
-                CategoryNavItem {
-                    label: @tr("Download Settings");
-                    active: root.active-section == 0;
-                    clicked => { root.jump-to-section(0, 0px); }
+                Rectangle { height: 6px; }
+
+                if root.settings-search-query != "": VerticalLayout {
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-bottom: 2px;
+                        Text {
+                            text: @tr("RESULTS");
+                            color: Theme.text-3;
+                            font-size: Theme.fs-xs;
+                            font-weight: 600;
+                        }
+                    }
+
+                    if settings-search-results.length == 0: HorizontalLayout {
+                        padding-left: 6px;
+                        padding-top: 6px;
+                        Text {
+                            text: @tr("No matching settings");
+                            color: Theme.text-3;
+                            font-size: Theme.fs-xs;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    for hit in settings-search-results: Rectangle {
+                        min-height: 40px;
+                        border-radius: Theme.radius-sm;
+                        background: hit-touch.pressed ? Theme.surface-pressed
+                            : hit-touch.has-hover ? Theme.surface-hover
+                            : transparent;
+                        animate background { duration: Theme.anim; }
+
+                        VerticalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 2px;
+
+                            Text {
+                                text: hit.title;
+                                color: Theme.text;
+                                font-size: Theme.fs-xs;
+                                font-weight: 500;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: hit.category;
+                                color: Theme.text-3;
+                                font-size: 10px;
+                                overflow: elide;
+                            }
+                        }
+
+                        hit-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.jump-and-highlight(hit.section-index); }
+                        }
+                    }
                 }
 
-                CategoryNavItem {
-                    label: @tr("Speed Limits");
-                    active: root.active-section == 1;
-                    clicked => { root.jump-to-section(1, sec-speed.y); }
-                }
+                if root.settings-search-query == "": VerticalLayout {
+                    spacing: 4px;
 
-                CategoryNavItem {
-                    label: @tr("Network & Connection");
-                    active: root.active-section == 2;
-                    clicked => { root.jump-to-section(2, sec-network.y); }
-                }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-bottom: 6px;
+                        Text {
+                            text: @tr("CATEGORIES");
+                            color: Theme.text-3;
+                            font-size: Theme.fs-xs;
+                            font-weight: 600;
+                        }
+                    }
 
-                CategoryNavItem {
-                    label: @tr("BitTorrent");
-                    active: root.active-section == 3;
-                    clicked => { root.jump-to-section(3, sec-bt.y); }
-                }
+                    CategoryNavItem {
+                        label: @tr("Download Settings");
+                        active: root.active-section == 0;
+                        clicked => { root.jump-to-section(0, 0px); }
+                    }
 
-                CategoryNavItem {
-                    label: @tr("Aria2 RPC");
-                    active: root.active-section == 4;
-                    has-dot: root.sync-status == SyncStatus.restart-required;
-                    dot-color: Theme.warning;
-                    clicked => { root.jump-to-section(4, sec-rpc.y); }
-                }
+                    CategoryNavItem {
+                        label: @tr("Speed Limits");
+                        active: root.active-section == 1;
+                        clicked => { root.jump-to-section(1, sec-speed.y); }
+                    }
 
-                CategoryNavItem {
-                    label: @tr("Behavior");
-                    active: root.active-section == 5;
-                    has-dot: root.shutdown-pending;
-                    dot-color: Theme.danger;
-                    clicked => { root.jump-to-section(5, sec-behavior.y); }
-                }
+                    CategoryNavItem {
+                        label: @tr("Network & Connection");
+                        active: root.active-section == 2;
+                        clicked => { root.jump-to-section(2, sec-network.y); }
+                    }
 
-                CategoryNavItem {
-                    label: @tr("Appearance");
-                    active: root.active-section == 6;
-                    clicked => { root.jump-to-section(6, sec-appearance.y); }
-                }
+                    CategoryNavItem {
+                        label: @tr("BitTorrent");
+                        active: root.active-section == 3;
+                        clicked => { root.jump-to-section(3, sec-bt.y); }
+                    }
 
-                CategoryNavItem {
-                    label: @tr("Advanced");
-                    active: root.active-section == 7;
-                    has-dot: root.sync-status == SyncStatus.conf-error
-                        || root.sync-status == SyncStatus.restart-required
-                        || root.sync-status == SyncStatus.backend-pending;
-                    dot-color: root.sync-status == SyncStatus.conf-error ? Theme.danger : Theme.warning;
-                    clicked => { root.jump-to-section(7, sec-advanced.y); }
+                    CategoryNavItem {
+                        label: @tr("Aria2 RPC");
+                        active: root.active-section == 4;
+                        has-dot: root.sync-status == SyncStatus.restart-required;
+                        dot-color: Theme.warning;
+                        clicked => { root.jump-to-section(4, sec-rpc.y); }
+                    }
+
+                    CategoryNavItem {
+                        label: @tr("Behavior");
+                        active: root.active-section == 5;
+                        has-dot: root.shutdown-pending;
+                        dot-color: Theme.danger;
+                        clicked => { root.jump-to-section(5, sec-behavior.y); }
+                    }
+
+                    CategoryNavItem {
+                        label: @tr("Appearance");
+                        active: root.active-section == 6;
+                        clicked => { root.jump-to-section(6, sec-appearance.y); }
+                    }
+
+                    CategoryNavItem {
+                        label: @tr("Advanced");
+                        active: root.active-section == 7;
+                        has-dot: root.sync-status == SyncStatus.conf-error
+                            || root.sync-status == SyncStatus.restart-required
+                            || root.sync-status == SyncStatus.backend-pending
+                            || root.update-status == UpdateStatus.available
+                            || root.update-status == UpdateStatus.ready-to-restart;
+                        dot-color: root.sync-status == SyncStatus.conf-error ? Theme.danger
+                            : (root.update-status == UpdateStatus.available
+                                || root.update-status == UpdateStatus.ready-to-restart) ? Theme.accent
+                            : Theme.warning;
+                        clicked => { root.jump-to-section(7, sec-advanced.y); }
+                    }
                 }
             }
         }
@@ -268,6 +466,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 sec-downloads := DownloadsSection {
+                    highlighted: root.highlighted-section == 0;
                     setting-dir <=> root.setting-dir;
                     setting-max-concurrent <=> root.setting-max-concurrent;
                     setting-max-conn-per-server <=> root.setting-max-conn-per-server;
@@ -284,6 +483,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 sec-speed := SpeedLimitsSection {
+                    highlighted: root.highlighted-section == 1;
                     setting-down-limit <=> root.setting-down-limit;
                     setting-up-limit <=> root.setting-up-limit;
                     setting-task-down-limit <=> root.setting-task-down-limit;
@@ -294,6 +494,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 sec-network := NetworkSection {
+                    highlighted: root.highlighted-section == 2;
                     setting-proxy <=> root.setting-proxy;
                     setting-no-proxy <=> root.setting-no-proxy;
                     setting-user-agent <=> root.setting-user-agent;
@@ -305,6 +506,8 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 sec-bt := BitTorrentSection {
+                    highlighted: root.highlighted-section == 3;
+                    updating-trackers: root.updating-trackers;
                     setting-seed-ratio <=> root.setting-seed-ratio;
                     setting-seed-time <=> root.setting-seed-time;
                     setting-enable-dht <=> root.setting-enable-dht;
@@ -317,9 +520,11 @@ export component SettingsPage inherits Rectangle {
                     setting-bt-tracker <=> root.setting-bt-tracker;
                     validate-setting(k, v) => { root.validate-setting(k, v) }
                     apply-setting(k, v) => { root.apply-setting(k, v); }
+                    update-public-trackers => { root.update-public-trackers(); }
                 }
 
                 sec-rpc := RpcSection {
+                    highlighted: root.highlighted-section == 4;
                     setting-rpc-port <=> root.setting-rpc-port;
                     setting-rpc-secret <=> root.setting-rpc-secret;
                     setting-rpc-allow-origin <=> root.setting-rpc-allow-origin;
@@ -329,11 +534,13 @@ export component SettingsPage inherits Rectangle {
                     validate-setting(k, v) => { root.validate-setting(k, v) }
                     apply-setting(k, v) => { root.apply-setting(k, v); }
                     generate-rpc-secret => { root.generate-rpc-secret(); }
+                    enable-browser-integration => { root.enable-browser-integration(); }
                     copy-text(s) => { root.copy-text(s); }
                     restart-backend => { root.restart-backend(); }
                 }
 
                 sec-behavior := BehaviorSection {
+                    highlighted: root.highlighted-section == 5;
                     pref-close-to-tray <=> root.pref-close-to-tray;
                     pref-autostart <=> root.pref-autostart;
                     pref-notify-complete <=> root.pref-notify-complete;
@@ -353,6 +560,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 sec-appearance := AppearanceSection {
+                    highlighted: root.highlighted-section == 6;
                     theme-index <=> root.theme-index;
                     lang-index <=> root.lang-index;
                     set-theme-mode(idx) => { root.set-theme-mode(idx); }
@@ -360,6 +568,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 sec-advanced := AdvancedSection {
+                    highlighted: root.highlighted-section == 7;
                     conf-path: root.conf-path;
                     conf-is-custom: root.conf-is-custom;
                     sync-status: root.sync-status;
@@ -369,7 +578,15 @@ export component SettingsPage inherits Rectangle {
                     conf-error-key: root.conf-error-key;
                     setting-save-session-interval <=> root.setting-save-session-interval;
                     setting-log-level-index <=> root.setting-log-level-index;
+                    current-version: root.current-version;
+                    pref-update-mode <=> root.pref-update-mode;
+                    update-status: root.update-status;
+                    update-version: root.update-version;
+                    update-detail: root.update-detail;
                     apply-setting(k, v) => { root.apply-setting(k, v); }
+                    set-update-mode(idx) => { root.set-update-mode(idx); }
+                    check-for-updates => { root.check-for-updates(); }
+                    install-update => { root.install-update(); }
                     open-conf => { root.open-conf(); }
                     open-conf-dir => { root.open-conf-dir(); }
                     pick-conf-path => { root.pick-conf-path(); }

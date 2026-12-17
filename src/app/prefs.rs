@@ -11,6 +11,8 @@ pub const DEFAULT_WINDOW_WIDTH: u32 = 1040;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 680;
 pub const MIN_WINDOW_WIDTH: u32 = 820;
 pub const MIN_WINDOW_HEIGHT: u32 = 540;
+/// Maximum number of recently used download directories remembered for quick selection.
+pub const MAX_RECENT_DIRS: usize = 5;
 
 /// Color theme preference for the FluxDL window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -109,6 +111,53 @@ impl AfterAllDone {
     }
 }
 
+/// User-selected software update policy for GitHub Releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdateMode {
+    /// Manual checks only; never contacts GitHub automatically.
+    Off,
+    /// Automatically checks for updates on startup and notifies the user (default).
+    #[default]
+    Notify,
+    /// Automatically checks, downloads, and installs updates when idle.
+    Auto,
+}
+
+impl UpdateMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UpdateMode::Off => "off",
+            UpdateMode::Notify => "notify",
+            UpdateMode::Auto => "auto",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "manual" | "false" | "0" => Some(UpdateMode::Off),
+            "notify" | "check" => Some(UpdateMode::Notify),
+            "auto" | "install" | "true" | "1" => Some(UpdateMode::Auto),
+            _ => None,
+        }
+    }
+
+    pub fn to_index(self) -> i32 {
+        match self {
+            UpdateMode::Off => 0,
+            UpdateMode::Notify => 1,
+            UpdateMode::Auto => 2,
+        }
+    }
+
+    pub fn from_index(idx: i32) -> Self {
+        match idx {
+            0 => UpdateMode::Off,
+            2 => UpdateMode::Auto,
+            _ => UpdateMode::Notify,
+        }
+    }
+}
+
 /// User interface and desktop behavior preferences persisted in `ui.ini`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiPrefs {
@@ -120,10 +169,38 @@ pub struct UiPrefs {
     pub watch_clipboard: bool,
     pub default_delete_files: bool,
     pub after_all_done: AfterAllDone,
+    pub update_mode: UpdateMode,
     pub window_width: u32,
     pub window_height: u32,
     /// Optional custom path to an external `aria2.conf` file.
     pub conf_path: Option<PathBuf>,
+    /// Recently used save directories (most recent first, max [`MAX_RECENT_DIRS`]).
+    pub recent_dirs: Vec<String>,
+}
+
+impl UiPrefs {
+    /// Records `dir` at the front of `recent_dirs`, deduplicating and capping at [`MAX_RECENT_DIRS`].
+    /// Returns `true` if `recent_dirs` was modified.
+    pub fn record_recent_dir(&mut self, dir: &str) -> bool {
+        let trimmed = dir.trim();
+        if trimmed.is_empty() || trimmed.contains('|') || trimmed.chars().any(char::is_control) {
+            return false;
+        }
+        let prev = self.recent_dirs.clone();
+        self.recent_dirs.retain(|existing| {
+            #[cfg(windows)]
+            {
+                !existing.eq_ignore_ascii_case(trimmed)
+            }
+            #[cfg(not(windows))]
+            {
+                existing != trimmed
+            }
+        });
+        self.recent_dirs.insert(0, trimmed.to_string());
+        self.recent_dirs.truncate(MAX_RECENT_DIRS);
+        self.recent_dirs != prev
+    }
 }
 
 impl Default for UiPrefs {
@@ -137,9 +214,11 @@ impl Default for UiPrefs {
             watch_clipboard: false,
             default_delete_files: false,
             after_all_done: AfterAllDone::None,
+            update_mode: UpdateMode::Notify,
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
             conf_path: None,
+            recent_dirs: Vec::new(),
         }
     }
 }
@@ -182,6 +261,10 @@ pub fn load_prefs(path: &Path) -> UiPrefs {
         .get("after-all-done")
         .and_then(AfterAllDone::parse)
         .unwrap_or_default();
+    let update_mode = doc
+        .get("auto-update")
+        .and_then(UpdateMode::parse)
+        .unwrap_or_default();
     let window_width = doc
         .get("window-width")
         .and_then(|s| s.parse::<u32>().ok())
@@ -197,6 +280,7 @@ pub fn load_prefs(path: &Path) -> UiPrefs {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
+    let recent_dirs = parse_recent_dirs(doc.get("recent-dirs"));
 
     UiPrefs {
         theme,
@@ -207,9 +291,11 @@ pub fn load_prefs(path: &Path) -> UiPrefs {
         watch_clipboard,
         default_delete_files,
         after_all_done,
+        update_mode,
         window_width,
         window_height,
         conf_path,
+        recent_dirs,
     }
 }
 
@@ -272,6 +358,7 @@ pub fn save_prefs(path: &Path, prefs: &UiPrefs) -> io::Result<()> {
         },
     );
     let _ = doc.set("after-all-done", prefs.after_all_done.as_str());
+    let _ = doc.set("auto-update", prefs.update_mode.as_str());
     let _ = doc.set(
         "window-width",
         &prefs.window_width.clamp(MIN_WINDOW_WIDTH, 3840).to_string(),
@@ -293,7 +380,50 @@ pub fn save_prefs(path: &Path, prefs: &UiPrefs) -> io::Result<()> {
         }
     }
 
+    let cleaned_recent: Vec<&str> = prefs
+        .recent_dirs
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.contains('|') && !s.chars().any(char::is_control))
+        .take(MAX_RECENT_DIRS)
+        .collect();
+    if cleaned_recent.is_empty() {
+        doc.unset("recent-dirs");
+    } else {
+        let _ = doc.set("recent-dirs", &cleaned_recent.join("|"));
+    }
+
     atomic_write(path, doc.render().as_bytes())
+}
+
+fn parse_recent_dirs(raw: Option<&str>) -> Vec<String> {
+    let Some(val) = raw else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for segment in val.split('|') {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            continue;
+        }
+        let already = dirs.iter().any(|existing: &String| {
+            #[cfg(windows)]
+            {
+                existing.eq_ignore_ascii_case(trimmed)
+            }
+            #[cfg(not(windows))]
+            {
+                existing == trimmed
+            }
+        });
+        if !already {
+            dirs.push(trimmed.to_string());
+            if dirs.len() >= MAX_RECENT_DIRS {
+                break;
+            }
+        }
+    }
+    dirs
 }
 
 fn parse_bool(raw: &str) -> Option<bool> {
@@ -333,9 +463,11 @@ mod tests {
             watch_clipboard: true,
             default_delete_files: true,
             after_all_done: AfterAllDone::Sleep,
+            update_mode: UpdateMode::Auto,
             window_width: 1280,
             window_height: 800,
             conf_path: Some(PathBuf::from(r"D:\custom\aria2.conf")),
+            recent_dirs: vec![r"D:\Downloads".into(), r"E:\Videos".into()],
         };
         save_prefs(&path, &prefs).unwrap();
         assert_eq!(load_prefs(&path), prefs);
@@ -350,14 +482,43 @@ mod tests {
         assert!(raw.contains("watch-clipboard=true"));
         assert!(raw.contains("default-delete-files=true"));
         assert!(raw.contains("after-all-done=sleep"));
+        assert!(raw.contains("auto-update=auto"));
         assert!(raw.contains("window-width=1280"));
         assert!(raw.contains("window-height=800"));
         assert!(raw.contains(r"conf-path=D:\custom\aria2.conf"));
+        assert!(raw.contains(r"recent-dirs=D:\Downloads|E:\Videos"));
 
         // Clearing conf_path comments it out and restores None.
         let mut cleared = prefs;
         cleared.conf_path = None;
+        cleared.recent_dirs.clear();
         save_prefs(&path, &cleared).unwrap();
-        assert_eq!(load_prefs(&path).conf_path, None);
+        let reloaded = load_prefs(&path);
+        assert_eq!(reloaded.conf_path, None);
+        assert!(reloaded.recent_dirs.is_empty());
+    }
+
+    #[test]
+    fn record_recent_dir_deduplicates_moves_to_front_and_caps_at_five() {
+        let mut prefs = UiPrefs::default();
+        assert!(!prefs.record_recent_dir("   "));
+        assert!(!prefs.record_recent_dir("D:\\bad|dir"));
+
+        for i in 1..=6 {
+            assert!(prefs.record_recent_dir(&format!(r"D:\Dir{i}")));
+        }
+        assert_eq!(
+            prefs.recent_dirs,
+            vec![r"D:\Dir6", r"D:\Dir5", r"D:\Dir4", r"D:\Dir3", r"D:\Dir2",]
+        );
+
+        // Recording an existing entry moves it to the front without duplicating.
+        assert!(prefs.record_recent_dir(r"D:\Dir3"));
+        assert_eq!(
+            prefs.recent_dirs,
+            vec![r"D:\Dir3", r"D:\Dir6", r"D:\Dir5", r"D:\Dir4", r"D:\Dir2",]
+        );
+        // Recording the current front entry is a no-op.
+        assert!(!prefs.record_recent_dir(r"D:\Dir3"));
     }
 }
