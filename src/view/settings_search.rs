@@ -21,7 +21,8 @@ pub struct SettingsSearchResult {
     pub section_index: i32,
 }
 
-const INDEX: &[SettingIndexEntry] = &[
+/// Static search index covering all Settings page categories and aria2 keys.
+pub const INDEX: &[SettingIndexEntry] = &[
     // 0: Downloads
     SettingIndexEntry {
         section_index: 0,
@@ -128,7 +129,7 @@ const INDEX: &[SettingIndexEntry] = &[
         title_zh: "DHT、PEX、LPD 與 BT 監聽連接埠",
         category_en: "BitTorrent",
         category_zh: "BitTorrent",
-        keywords: "enable-dht enable-peer-exchange bt-enable-lpd bt-max-peers listen-port bt encryption metadata 加密 節點 連接埠 磁力",
+        keywords: "enable-dht enable-peer-exchange bt-enable-lpd bt-max-peers listen-port bt-save-metadata bt-force-encryption bt encryption metadata 加密 節點 連接埠 磁力",
     },
     SettingIndexEntry {
         section_index: 3,
@@ -153,7 +154,7 @@ const INDEX: &[SettingIndexEntry] = &[
         title_en: "Minimize to tray & startup",
         title_zh: "關閉縮至托盤與開機啟動",
         category_en: "Behavior",
-        category_zh: "桌面行為",
+        category_zh: "一般行為",
         keywords: "close-to-tray autostart tray startup login minimize 托盤 背景 開機 啟動 最小化",
     },
     SettingIndexEntry {
@@ -161,7 +162,7 @@ const INDEX: &[SettingIndexEntry] = &[
         title_en: "Notifications & clipboard monitoring",
         title_zh: "完成通知與剪貼簿監聽",
         category_en: "Behavior",
-        category_zh: "桌面行為",
+        category_zh: "一般行為",
         keywords: "notify clipboard watch prefill delete files 通知 剪貼簿 監聽 自動帶入 刪除",
     },
     SettingIndexEntry {
@@ -169,7 +170,7 @@ const INDEX: &[SettingIndexEntry] = &[
         title_en: "After all downloads complete (Sleep / Shutdown)",
         title_zh: "全部完成後自動睡眠或關機",
         category_en: "Behavior",
-        category_zh: "桌面行為",
+        category_zh: "一般行為",
         keywords: "after-all-done sleep shutdown power 關機 睡眠 休眠 電源 完成後",
     },
     // 6: Appearance
@@ -178,7 +179,7 @@ const INDEX: &[SettingIndexEntry] = &[
         title_en: "Theme & display language",
         title_zh: "主題色系與介面語言",
         category_en: "Appearance",
-        category_zh: "外觀",
+        category_zh: "外觀與語言",
         keywords: "theme dark light system language zh_tw english 外觀 主題 深色 淺色 語言 繁體中文 英文",
     },
     // 7: Advanced
@@ -201,42 +202,58 @@ const INDEX: &[SettingIndexEntry] = &[
 ];
 
 /// Searches the bilingual settings index and returns up to `limit` matching entries.
+#[must_use]
 pub fn search_settings(query: &str, lang: Lang, limit: usize) -> Vec<SettingsSearchResult> {
-    let tokens: Vec<String> = query
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .filter(|t| !t.is_empty())
-        .collect();
+    if limit == 0 {
+        return Vec::new();
+    }
+    let tokens: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if tokens.is_empty() {
         return Vec::new();
     }
 
     let mut hits = Vec::new();
     for entry in INDEX {
-        let haystack = format!(
-            "{} {} {} {} {}",
-            entry.title_en.to_lowercase(),
-            entry.title_zh.to_lowercase(),
-            entry.category_en.to_lowercase(),
-            entry.category_zh.to_lowercase(),
-            entry.keywords.to_lowercase(),
-        );
-        if tokens.iter().all(|tok| haystack.contains(tok)) {
-            let (title, category) = match lang {
-                Lang::ZhTw => (entry.title_zh, entry.category_zh),
-                Lang::En => (entry.title_en, entry.category_en),
-            };
-            hits.push(SettingsSearchResult {
-                title: title.to_string(),
-                category: category.to_string(),
-                section_index: entry.section_index,
-            });
-            if hits.len() >= limit {
-                break;
-            }
+        if !tokens.iter().all(|tok| entry_matches_token(entry, tok)) {
+            continue;
+        }
+        let (title, category) = match lang {
+            Lang::ZhTw => (entry.title_zh, entry.category_zh),
+            Lang::En => (entry.title_en, entry.category_en),
+        };
+        hits.push(SettingsSearchResult {
+            title: title.to_string(),
+            category: category.to_string(),
+            section_index: entry.section_index,
+        });
+        if hits.len() >= limit {
+            break;
         }
     }
     hits
+}
+
+fn entry_matches_token(entry: &SettingIndexEntry, needle_lower: &str) -> bool {
+    [
+        entry.title_en,
+        entry.title_zh,
+        entry.category_en,
+        entry.category_zh,
+        entry.keywords,
+    ]
+    .into_iter()
+    .any(|field| contains_case_insensitive(field, needle_lower))
+}
+
+fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_ascii() {
+        let needle_bytes = needle_lower.as_bytes();
+        return haystack
+            .as_bytes()
+            .windows(needle_bytes.len())
+            .any(|window| window.eq_ignore_ascii_case(needle_bytes));
+    }
+    haystack.contains(needle_lower) || haystack.to_lowercase().contains(needle_lower)
 }
 
 #[cfg(test)]
@@ -263,6 +280,7 @@ mod tests {
         let rpc_en = search_settings("RPC", Lang::En, 8);
         assert!(rpc_en.iter().any(|r| r.section_index == 4));
 
-        assert!(search_settings("   ", Lang::En, 8).is_empty());
+        assert_eq!(search_settings("   ", Lang::En, 8), Vec::new());
+        assert_eq!(search_settings("proxy", Lang::En, 0), Vec::new());
     }
 }

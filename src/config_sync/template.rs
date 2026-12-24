@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Resolved file locations inside the FluxDL data directory.
+/// Resolved file locations inside the `FluxDL` data directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataPaths {
     pub dir: PathBuf,
@@ -13,7 +13,7 @@ pub struct DataPaths {
     pub ui_ini: PathBuf,
 }
 
-/// Resolves the FluxDL data directory.
+/// Resolves the `FluxDL` data directory.
 ///
 /// Uses `<exe_dir>/data` when any portable marker is present next to the executable:
 /// - `portable` (file or directory)
@@ -21,19 +21,22 @@ pub struct DataPaths {
 /// - `data/aria2.conf` (pre-existing portable data folder)
 ///
 /// Otherwise falls back to `<config_dir>/FluxDL`.
+#[must_use]
 pub fn resolve_data_dir(exe_dir: &Path) -> PathBuf {
-    let portable_dir_or_file = exe_dir.join("portable").exists();
-    let portable_txt = exe_dir.join("portable.txt").is_file();
-    let existing_data_conf = exe_dir.join("data").join("aria2.conf").is_file();
-    if portable_dir_or_file || portable_txt || existing_data_conf {
+    let is_portable = exe_dir.join("portable").exists()
+        || exe_dir.join("portable.txt").is_file()
+        || exe_dir.join("data").join("aria2.conf").is_file();
+    if is_portable {
         return exe_dir.join("data");
     }
-    dirs::config_dir()
-        .map(|base| base.join("FluxDL"))
-        .unwrap_or_else(|| exe_dir.join("data"))
+    dirs::config_dir().map_or_else(|| exe_dir.join("data"), |base| base.join("FluxDL"))
 }
 
 /// Ensures the data directory, `aria2.conf`, and `aria2.session` exist without overwriting existing files.
+///
+/// # Errors
+///
+/// Returns an `io::Error` if creating the directory or initializing missing files fails.
 pub fn ensure_initialized(dir: &Path, download_dir: &Path) -> io::Result<DataPaths> {
     fs::create_dir_all(dir)?;
 
@@ -41,27 +44,9 @@ pub fn ensure_initialized(dir: &Path, download_dir: &Path) -> io::Result<DataPat
     let session = dir.join("aria2.session");
     let ui_ini = dir.join("ui.ini");
 
-    match OpenOptions::new().write(true).create_new(true).open(&conf) {
-        Ok(mut file) => {
-            let content = render_default_conf(download_dir, &session);
-            file.write_all(content.as_bytes())?;
-            file.sync_all()?;
-        }
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err),
-    }
-
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&session)
-    {
-        Ok(file) => {
-            file.sync_all()?;
-        }
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err),
-    }
+    let content = render_default_conf(download_dir, &session);
+    create_file_if_missing(&conf, content.as_bytes())?;
+    create_file_if_missing(&session, b"")?;
 
     Ok(DataPaths {
         dir: dir.to_path_buf(),
@@ -71,7 +56,38 @@ pub fn ensure_initialized(dir: &Path, download_dir: &Path) -> io::Result<DataPat
     })
 }
 
+fn create_file_if_missing(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(err) => return Err(err),
+    };
+
+    let write_res = (|| -> io::Result<()> {
+        if !bytes.is_empty() {
+            file.write_all(bytes)?;
+        }
+        file.sync_all()
+    })();
+    drop(file);
+
+    if let Err(err) = write_res {
+        if let Err(rm_err) = fs::remove_file(path)
+            && rm_err.kind() != io::ErrorKind::NotFound
+        {
+            crate::logging::warn(&format!(
+                "failed to clean up partial file {}: {rm_err}",
+                path.display()
+            ));
+        }
+        return Err(err);
+    }
+
+    Ok(())
+}
+
 /// Renders the default `aria2.conf` template with Traditional Chinese section comments.
+#[must_use]
 pub fn render_default_conf(download_dir: &Path, session: &Path) -> String {
     let eol = if cfg!(windows) { "\r\n" } else { "\n" };
     let dl_path = absolutize_lossy(download_dir);

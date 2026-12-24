@@ -7,15 +7,26 @@ pub mod template;
 pub mod watcher;
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use document::{ConfDocument, ParseIssue, PatchError};
-use schema::{UI_SETTINGS, ValueError, find_ui_setting, is_hot_reloadable, validate};
+use schema::{UI_SETTINGS, ValueError, ValueKind, find_ui_setting, is_hot_reloadable, validate};
 
-/// Current effective values for the 8 UI-whitelisted settings.
+/// Splits a file path into its non-empty parent directory (defaulting to `.`) and file name.
+pub(crate) fn split_parent_and_name(path: &Path) -> Option<(&Path, &OsStr)> {
+    let file_name = path.file_name()?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    Some((parent, file_name))
+}
+
+/// Current effective values for the UI-whitelisted settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSettings {
     pub values: BTreeMap<&'static str, String>,
@@ -56,14 +67,14 @@ pub enum ConfigError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ConfigError::UnknownSetting(key) => write!(f, "unknown UI setting: {key}"),
-            ConfigError::Validation { key, error } => {
+            Self::UnknownSetting(key) => write!(f, "unknown UI setting: {key}"),
+            Self::Validation { key, error } => {
                 write!(f, "invalid value for {key}: {error}")
             }
-            ConfigError::Patch { key, error } => {
+            Self::Patch { key, error } => {
                 write!(f, "cannot patch {key}: {error}")
             }
-            ConfigError::Io(err) => write!(f, "config I/O error: {err}"),
+            Self::Io(err) => write!(f, "config I/O error: {err}"),
         }
     }
 }
@@ -71,24 +82,24 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            ConfigError::Validation { error, .. } => Some(error),
-            ConfigError::Patch { error, .. } => Some(error),
-            ConfigError::Io(err) => Some(err),
-            ConfigError::UnknownSetting(_) => None,
+            Self::Validation { error, .. } => Some(error),
+            Self::Patch { error, .. } => Some(error),
+            Self::Io(err) => Some(err),
+            Self::UnknownSetting(_) => None,
         }
     }
 }
 
 impl From<io::Error> for ConfigError {
     fn from(err: io::Error) -> Self {
-        ConfigError::Io(err)
+        Self::Io(err)
     }
 }
 
 /// Coordinates lossless patching, atomic saves, self-write suppression, and external diffs.
 pub struct ConfigSync {
     path: PathBuf,
-    doc: ConfDocument,
+    last_valid_content: String,
     disk_doc: ConfDocument,
     last_content: String,
     last_valid: BTreeMap<String, String>,
@@ -97,6 +108,10 @@ pub struct ConfigSync {
 impl ConfigSync {
     /// Loads `aria2.conf` from disk. Syntax or value errors are preserved via [`Self::issues`]
     /// rather than failing the load, so the UI can prompt the user to fix them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `io::Error` if reading `path` fails.
     pub fn load(path: &Path) -> io::Result<Self> {
         let content = fs::read_to_string(path)?;
         let parsed = ConfDocument::parse(&content);
@@ -109,7 +124,7 @@ impl ConfigSync {
 
         Ok(Self {
             path: path.to_path_buf(),
-            doc: parsed.clone(),
+            last_valid_content: content.clone(),
             disk_doc: parsed,
             last_content: content,
             last_valid,
@@ -117,127 +132,165 @@ impl ConfigSync {
     }
 
     /// Returns the watched `aria2.conf` path.
+    #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// Returns the effective value for any key from the last valid configuration state.
+    #[must_use]
     pub fn get(&self, key: &str) -> Option<&str> {
         self.last_valid.get(key).map(String::as_str)
     }
 
-    /// Returns the 8 UI-whitelisted settings using `aria2_default` or `""` for missing keys.
+    /// Returns the UI-whitelisted settings using `aria2_default` or `""` for missing keys.
+    #[must_use]
     pub fn ui_settings(&self) -> UiSettings {
         ui_settings_from_map(&self.last_valid)
     }
 
     /// Returns syntax issues detected in the latest parsed on-disk document.
+    #[must_use]
     pub fn issues(&self) -> Vec<ParseIssue> {
         self.disk_doc.issues()
     }
 
     /// Returns invalid whitelist values `(key, 1-based line)` in the latest parsed on-disk document.
+    #[must_use]
     pub fn bad_values(&self) -> Vec<(String, usize)> {
         collect_bad_values(&self.disk_doc)
     }
 
     /// Validates all UI changes first, patches the latest on-disk `aria2.conf` atomically once,
     /// and reports hot/restart keys without clobbering unapplied or invalid external edits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] if any setting key is unknown, fails validation or patching, or
+    /// reading/writing `aria2.conf` fails.
     pub fn apply_ui_changes(
         &mut self,
         changes: &[(&str, Option<&str>)],
     ) -> Result<UiApplyResult, ConfigError> {
-        for &(key, maybe_val) in changes {
-            let Some(spec) = find_ui_setting(key) else {
-                return Err(ConfigError::UnknownSetting(key.to_string()));
-            };
-            if let Some(val) = maybe_val {
-                validate(&spec.kind, val).map_err(|error| ConfigError::Validation {
-                    key: key.to_string(),
-                    error,
-                })?;
-            }
-        }
+        validate_ui_changes(changes)?;
 
         // Always patch against the current on-disk file so mid-edit or un-debounced user changes are preserved.
         let (disk_text, file_missing) = match fs::read_to_string(&self.path) {
             Ok(text) => (text, false),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => (self.doc.render(), true),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                (self.last_valid_content.clone(), true)
+            }
             Err(err) => return Err(ConfigError::Io(err)),
         };
 
         let mut base_doc = ConfDocument::parse(&disk_text);
-        for &(key, maybe_val) in changes {
-            match maybe_val {
-                Some(val) => {
-                    base_doc.set(key, val).map_err(|error| ConfigError::Patch {
-                        key: key.to_string(),
-                        error,
-                    })?;
-                }
-                None => {
-                    base_doc.unset(key);
-                }
-            }
-        }
+        patch_doc(&mut base_doc, changes)?;
 
         let next_content = base_doc.render();
         if file_missing || next_content != disk_text {
             atomic::atomic_write(&self.path, next_content.as_bytes())?;
         }
-        self.last_content = next_content;
+        self.last_content.clone_from(&next_content);
 
-        let issues = base_doc.issues();
-        let bad_values = collect_bad_values(&base_doc);
-
-        if issues.is_empty() && bad_values.is_empty() {
-            let next_valid = base_doc.effective();
-            let (hot, restart_required) = diff_changes(&self.last_valid, &next_valid);
-            let ui = ui_settings_from_map(&next_valid);
-
-            self.doc = base_doc.clone();
-            self.disk_doc = base_doc;
-            self.last_valid = next_valid;
-
-            Ok(UiApplyResult {
-                hot,
-                restart_required,
-                ui,
-            })
-        } else {
-            // File still contains user syntax/value errors: keep `self.doc` at last valid state,
-            // update `disk_doc` for banner accuracy, and apply only the patched whitelist keys.
-            let old_valid = self.last_valid.clone();
-            for &(key, maybe_val) in changes {
-                match maybe_val {
-                    Some(val) => {
-                        self.last_valid.insert(key.to_string(), val.to_string());
-                    }
-                    None => {
-                        self.last_valid.remove(key);
-                    }
-                }
-            }
-
-            let (hot, restart_required) = diff_changes(&old_valid, &self.last_valid);
-            let ui = ui_settings_from_map(&self.last_valid);
-            self.disk_doc = base_doc;
-
-            Ok(UiApplyResult {
-                hot,
-                restart_required,
-                ui,
-            })
+        if base_doc.issues().is_empty() && collect_bad_values(&base_doc).is_empty() {
+            return Ok(self.commit_valid_doc(base_doc, next_content));
         }
+
+        Ok(self.apply_partial_ui_updates(base_doc, changes))
+    }
+
+    /// Repairs a missing `input-file` session path before starting `aria2c`:
+    /// - If a portable `aria2.session` path moved to a new drive/folder, rebases `input-file`
+    ///   and `save-session` in `aria2.conf` to `expected_session` and ensures the file exists.
+    /// - Otherwise, if the parent directory of `input-file` exists, creates an empty session file.
+    ///
+    /// Returns `Ok(true)` if `aria2.conf` or the session file was repaired.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::Io`] if creating the missing session file or persisting rebased paths fails.
+    pub fn ensure_session_file_ready(
+        &mut self,
+        expected_session: &Path,
+    ) -> Result<bool, ConfigError> {
+        let Some(raw_input) = self.last_valid.get("input-file").cloned() else {
+            return Ok(false);
+        };
+        let configured = PathBuf::from(&raw_input);
+        if configured.is_file() {
+            return Ok(false);
+        }
+
+        let is_relocated_session = configured
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("aria2.session"))
+            && !configured.parent().is_some_and(Path::is_dir);
+
+        if is_relocated_session {
+            if let Some(parent) = expected_session.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if !expected_session.exists() {
+                fs::write(expected_session, b"")?;
+            }
+            let rebased = expected_session.to_string_lossy().into_owned();
+            let mut doc = self.disk_doc.clone();
+            doc.set("input-file", &rebased)
+                .map_err(|error| ConfigError::Patch {
+                    key: "input-file".to_string(),
+                    error,
+                })?;
+            if self.last_valid.contains_key("save-session") {
+                doc.set("save-session", &rebased)
+                    .map_err(|error| ConfigError::Patch {
+                        key: "save-session".to_string(),
+                        error,
+                    })?;
+            }
+            let rendered = doc.render();
+            atomic::atomic_write(&self.path, rendered.as_bytes())?;
+            self.last_content.clone_from(&rendered);
+            self.last_valid_content = rendered;
+            self.disk_doc = doc;
+            self.last_valid
+                .insert("input-file".to_string(), rebased.clone());
+            if self.last_valid.contains_key("save-session") {
+                self.last_valid.insert("save-session".to_string(), rebased);
+            }
+            crate::logging::info(&format!(
+                "rebased missing portable aria2.session from {raw_input} to {}",
+                expected_session.display()
+            ));
+            return Ok(true);
+        }
+
+        if configured.parent().is_some_and(Path::is_dir) {
+            fs::write(&configured, b"")?;
+            crate::logging::info(&format!(
+                "created missing aria2 input-file at {}",
+                configured.display()
+            ));
+            return Ok(true);
+        }
+
+        Ok(false)
     }
 
     /// Re-reads `aria2.conf` from disk, suppressing self-writes and rejecting invalid edits while
     /// keeping the previous valid state intact.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `io::Error` if reading `aria2.conf` fails.
     pub fn on_file_changed(&mut self) -> io::Result<ExternalChange> {
         self.reload_inner(false)
     }
 
     /// Force-reloads `aria2.conf` from disk regardless of whether the raw text matches `last_content`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an `io::Error` if reading `aria2.conf` fails.
     pub fn reload_force(&mut self) -> io::Result<ExternalChange> {
         self.reload_inner(true)
     }
@@ -253,36 +306,111 @@ impl ConfigSync {
         let bad_values = collect_bad_values(&next_doc);
 
         if !issues.is_empty() || !bad_values.is_empty() {
-            // Track latest observed content and disk_doc while keeping last valid `doc`/`last_valid`.
+            // Track latest observed content and disk_doc while keeping last valid state intact.
             self.disk_doc = next_doc;
             self.last_content = content;
             return Ok(ExternalChange::Invalid { issues, bad_values });
         }
 
-        let next_valid = next_doc.effective();
+        self.last_content = content.clone();
+        let applied = self.commit_valid_doc(next_doc, content);
+        Ok(ExternalChange::Applied {
+            hot: applied.hot,
+            restart_required: applied.restart_required,
+            ui: applied.ui,
+        })
+    }
+
+    fn commit_valid_doc(&mut self, doc: ConfDocument, content: String) -> UiApplyResult {
+        let next_valid = doc.effective();
         let (hot, restart_required) = diff_changes(&self.last_valid, &next_valid);
         let ui = ui_settings_from_map(&next_valid);
 
-        self.doc = next_doc.clone();
-        self.disk_doc = next_doc;
-        self.last_content = content;
+        self.last_valid_content = content;
+        self.disk_doc = doc;
         self.last_valid = next_valid;
 
-        Ok(ExternalChange::Applied {
+        UiApplyResult {
             hot,
             restart_required,
             ui,
-        })
+        }
     }
+
+    fn apply_partial_ui_updates(
+        &mut self,
+        disk_doc: ConfDocument,
+        changes: &[(&str, Option<&str>)],
+    ) -> UiApplyResult {
+        // File still contains user syntax/value errors: keep `last_valid_content` at the last valid
+        // snapshot, update `disk_doc` for banner accuracy, and apply only the patched whitelist keys.
+        let old_valid = self.last_valid.clone();
+        for &(key, maybe_val) in changes {
+            match maybe_val {
+                Some(val) => {
+                    self.last_valid
+                        .insert(key.to_string(), val.trim().to_string());
+                }
+                None => {
+                    self.last_valid.remove(key);
+                }
+            }
+        }
+
+        let (hot, restart_required) = diff_changes(&old_valid, &self.last_valid);
+        let ui = ui_settings_from_map(&self.last_valid);
+        self.disk_doc = disk_doc;
+
+        UiApplyResult {
+            hot,
+            restart_required,
+            ui,
+        }
+    }
+}
+
+fn validate_ui_changes(changes: &[(&str, Option<&str>)]) -> Result<(), ConfigError> {
+    for &(key, maybe_val) in changes {
+        let Some(spec) = find_ui_setting(key) else {
+            return Err(ConfigError::UnknownSetting(key.to_string()));
+        };
+        if let Some(val) = maybe_val {
+            validate(&spec.kind, val).map_err(|error| ConfigError::Validation {
+                key: key.to_string(),
+                error,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn patch_doc(doc: &mut ConfDocument, changes: &[(&str, Option<&str>)]) -> Result<(), ConfigError> {
+    for &(key, maybe_val) in changes {
+        if let Some(val) = maybe_val {
+            doc.set(key, val).map_err(|error| ConfigError::Patch {
+                key: key.to_string(),
+                error,
+            })?;
+        } else {
+            let is_secret =
+                find_ui_setting(key).is_some_and(|spec| matches!(spec.kind, ValueKind::Secret));
+            if is_secret {
+                doc.unset_scrubbed(key);
+            } else {
+                doc.unset(key);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn collect_bad_values(doc: &ConfDocument) -> Vec<(String, usize)> {
     let mut bad = Vec::new();
     for spec in UI_SETTINGS {
-        if let Some(val) = doc.get(spec.key)
+        if let Some((val, line)) = doc.get_with_line(spec.key)
             && validate(&spec.kind, val).is_err()
         {
-            bad.push((spec.key.to_string(), doc.line_of(spec.key).unwrap_or(1)));
+            bad.push((spec.key.to_string(), line));
         }
     }
     bad
@@ -309,24 +437,28 @@ fn diff_changes(
     let mut restart_required = Vec::new();
 
     for (key, new_val) in new {
-        if old.get(key) != Some(new_val) {
-            if is_hot_reloadable(key) {
-                hot.push((key.clone(), new_val.clone()));
-            } else {
-                restart_required.push(key.clone());
-            }
+        if old.get(key) == Some(new_val) {
+            continue;
+        }
+        if is_hot_reloadable(key) {
+            hot.push((key.clone(), new_val.clone()));
+        } else {
+            restart_required.push(key.clone());
         }
     }
 
-    for key in old.keys() {
-        if !new.contains_key(key) {
-            if is_hot_reloadable(key)
-                && let Some(default_val) = find_ui_setting(key).and_then(|spec| spec.aria2_default)
-            {
+    for (key, old_val) in old {
+        if new.contains_key(key) {
+            continue;
+        }
+        if is_hot_reloadable(key)
+            && let Some(default_val) = find_ui_setting(key).and_then(|spec| spec.aria2_default)
+        {
+            if old_val != default_val {
                 hot.push((key.clone(), default_val.to_string()));
-            } else {
-                restart_required.push(key.clone());
             }
+        } else {
+            restart_required.push(key.clone());
         }
     }
 
@@ -361,7 +493,7 @@ mod tests {
                 ("split".to_string(), "8".to_string()),
             ]
         );
-        assert!(res.restart_required.is_empty());
+        assert_eq!(res.restart_required, Vec::<String>::new());
         assert_eq!(res.ui.values["split"], "8");
         assert_eq!(res.ui.values["all-proxy"], "http://127.0.0.1:7890");
 
@@ -478,7 +610,7 @@ mod tests {
 
         let res = sync.apply_ui_changes(&[("split", Some("8"))]).unwrap();
         assert_eq!(res.hot, vec![("split".to_string(), "8".to_string())]);
-        assert!(res.restart_required.is_empty());
+        assert_eq!(res.restart_required, Vec::<String>::new());
         assert_eq!(res.ui.values["split"], "8");
 
         let on_disk = fs::read_to_string(&conf).unwrap();
@@ -547,7 +679,7 @@ mod tests {
                 ("rpc-allow-origin-all", Some("true")),
             ])
             .unwrap();
-        assert!(res.hot.is_empty());
+        assert_eq!(res.hot, Vec::<(String, String)>::new());
         assert_eq!(
             res.restart_required,
             vec![
@@ -561,10 +693,35 @@ mod tests {
         assert_eq!(res.ui.values["rpc-allow-origin-all"], "true");
 
         let unset_res = sync.apply_ui_changes(&[("rpc-secret", None)]).unwrap();
-        assert!(unset_res.hot.is_empty());
+        assert_eq!(unset_res.hot, Vec::<(String, String)>::new());
         assert_eq!(unset_res.restart_required, vec!["rpc-secret".to_string()]);
         assert_eq!(unset_res.ui.values["rpc-secret"], "");
         let on_disk = fs::read_to_string(&conf).unwrap();
-        assert!(on_disk.contains("#rpc-secret=topsecret"));
+        assert!(on_disk.contains("#rpc-secret="));
+        assert!(!on_disk.contains("topsecret"));
+    }
+
+    #[test]
+    fn ensure_session_file_ready_rebases_relocated_portable_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("aria2.conf");
+        let new_session = dir.path().join("aria2.session");
+        fs::write(
+            &conf,
+            "dir=D:\\dl\ninput-file=Z:\\NonExistentPortableDrive\\data\\aria2.session\nsave-session=Z:\\NonExistentPortableDrive\\data\\aria2.session\n",
+        )
+        .unwrap();
+
+        let mut sync = ConfigSync::load(&conf).unwrap();
+        assert!(sync.ensure_session_file_ready(&new_session).unwrap());
+        assert!(new_session.is_file());
+        assert_eq!(
+            sync.get("input-file"),
+            Some(new_session.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            sync.get("save-session"),
+            Some(new_session.to_string_lossy().as_ref())
+        );
     }
 }

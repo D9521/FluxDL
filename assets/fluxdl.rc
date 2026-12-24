@@ -1,1 +1,44 @@
+#ifndef FLUXDL_VER_MAJOR
+#define FLUXDL_VER_MAJOR 0
+#endif
+#ifndef FLUXDL_VER_MINOR
+#define FLUXDL_VER_MINOR 1
+#endif
+#ifndef FLUXDL_VER_PATCH
+#define FLUXDL_VER_PATCH 4
+#endif
+
+#define FLUXDL_STR_HELPER(x) #x
+#define FLUXDL_STR(x) FLUXDL_STR_HELPER(x)
+#define FLUXDL_VER_STR FLUXDL_STR(FLUXDL_VER_MAJOR) "." FLUXDL_STR(FLUXDL_VER_MINOR) "." FLUXDL_STR(FLUXDL_VER_PATCH) ".0"
+
 1 ICON "app.ico"
+
+1 VERSIONINFO
+FILEVERSION     FLUXDL_VER_MAJOR,FLUXDL_VER_MINOR,FLUXDL_VER_PATCH,0
+PRODUCTVERSION  FLUXDL_VER_MAJOR,FLUXDL_VER_MINOR,FLUXDL_VER_PATCH,0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          0x40004L
+FILETYPE        0x1L
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "FluxDL Project\0"
+            VALUE "FileDescription",  "FluxDL - Lightweight aria2 Desktop Download Manager\0"
+            VALUE "FileVersion",      FLUXDL_VER_STR "\0"
+            VALUE "InternalName",     "fluxdl\0"
+            VALUE "LegalCopyright",   "Copyright (c) FluxDL Contributors (GPL-3.0-only)\0"
+            VALUE "OriginalFilename", "fluxdl.exe\0"
+            VALUE "ProductName",      "FluxDL\0"
+            VALUE "ProductVersion",   FLUXDL_VER_STR "\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

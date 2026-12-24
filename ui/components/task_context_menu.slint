@@ -1,0 +1,200 @@
+import { Theme, TaskRowData, TaskState } from "../theme.slint";
+
+component ContextMenuItem inherits Rectangle {
+    in property <string> label: "";
+    in property <image> icon;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: Theme.radius-sm;
+    background: touch.pressed ? Theme.surface-pressed
+        : touch.has-hover ? (danger ? Theme.danger-soft : Theme.surface-hover)
+        : transparent;
+    animate background { duration: Theme.anim; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 13px;
+                height: 13px;
+                colorize: danger ? Theme.danger : Theme.text-2;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: danger ? Theme.danger : Theme.text;
+            font-size: Theme.fs-sm;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TaskContextMenu inherits Rectangle {
+    in-out property <bool> open: false;
+    in property <TaskRowData> task;
+    in property <bool> is-completed-page: false;
+    in property <length> anchor-x: 0px;
+    in property <length> anchor-y: 0px;
+
+    callback pause(string);
+    callback resume(string);
+    callback retry(string);
+    callback prioritize(string);
+    callback redownload(string, string);
+    callback open-file(string);
+    callback copy-link(string);
+    callback copy-path(string);
+    callback reveal-folder(string, string);
+    callback show-details(TaskRowData);
+    callback request-delete(string, string);
+
+    property <bool> is-active-or-waiting: task.state == TaskState.active || task.state == TaskState.waiting;
+    property <bool> can-prioritize: !is-completed-page
+        && (task.state == TaskState.waiting || task.state == TaskState.paused);
+
+    TouchArea {
+        clicked => { root.open = false; }
+    }
+
+    menu := Rectangle {
+        width: 196px;
+        height: menu-layout.preferred-height;
+        x: clamp(root.anchor-x, 8px, max(8px, root.width - self.width - 8px));
+        y: clamp(root.anchor-y, 8px, max(8px, root.height - self.height - 8px));
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.surface;
+
+        TouchArea {}
+
+        menu-layout := VerticalLayout {
+            padding: 5px;
+            spacing: 2px;
+
+            if is-completed-page: ContextMenuItem {
+                label: @tr("Open file");
+                icon: @image-url("../icons/file-open.svg");
+                clicked => {
+                    root.open = false;
+                    root.open-file(task.path);
+                }
+            }
+
+            if !is-completed-page && task.state == TaskState.error: ContextMenuItem {
+                label: @tr("Retry");
+                icon: @image-url("../icons/refresh.svg");
+                clicked => {
+                    root.open = false;
+                    root.retry(task.gid);
+                }
+            }
+
+            if !is-completed-page && task.state != TaskState.error: ContextMenuItem {
+                label: root.is-active-or-waiting ? @tr("Pause") : @tr("Resume");
+                icon: root.is-active-or-waiting
+                    ? @image-url("../icons/pause.svg")
+                    : @image-url("../icons/play.svg");
+                clicked => {
+                    root.open = false;
+                    if root.is-active-or-waiting {
+                        root.pause(task.gid);
+                    } else {
+                        root.resume(task.gid);
+                    }
+                }
+            }
+
+            if root.can-prioritize: ContextMenuItem {
+                label: @tr("Move to top");
+                icon: @image-url("../icons/arrow-up.svg");
+                clicked => {
+                    root.open = false;
+                    root.prioritize(task.gid);
+                }
+            }
+
+            if is-completed-page && task.primary-uri != "": ContextMenuItem {
+                label: @tr("Redownload");
+                icon: @image-url("../icons/refresh.svg");
+                clicked => {
+                    root.open = false;
+                    root.redownload(task.primary-uri, task.dir);
+                }
+            }
+
+            ContextMenuItem {
+                label: task.state == TaskState.error ? @tr("Error details") : @tr("Details");
+                icon: task.state == TaskState.error
+                    ? @image-url("../icons/alert-circle.svg")
+                    : @image-url("../icons/info.svg");
+                clicked => {
+                    root.open = false;
+                    root.show-details(task);
+                }
+            }
+
+            if task.primary-uri != "": ContextMenuItem {
+                label: @tr("Copy link");
+                icon: @image-url("../icons/link.svg");
+                clicked => {
+                    root.open = false;
+                    root.copy-link(task.primary-uri);
+                }
+            }
+
+            if task.path != "": ContextMenuItem {
+                label: @tr("Copy path");
+                icon: @image-url("../icons/copy.svg");
+                clicked => {
+                    root.open = false;
+                    root.copy-path(task.path);
+                }
+            }
+
+            ContextMenuItem {
+                label: @tr("Open folder");
+                icon: @image-url("../icons/folder.svg");
+                clicked => {
+                    root.open = false;
+                    root.reveal-folder(task.path, task.dir);
+                }
+            }
+
+            Rectangle {
+                height: 5px;
+                Rectangle {
+                    y: 2px;
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.border;
+                }
+            }
+
+            ContextMenuItem {
+                label: @tr("Delete");
+                icon: @image-url("../icons/trash.svg");
+                danger: true;
+                clicked => {
+                    root.open = false;
+                    root.request-delete(task.gid, task.name);
+                }
+            }
+        }
+    }
+}

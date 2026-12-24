@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fluxdl::config_sync::template::ensure_initialized;
@@ -10,13 +10,32 @@ use fluxdl::process_manager::{
 use fluxdl::rpc_client::Aria2Rpc;
 use fluxdl::rpc_client::types::TaskStatus;
 
-#[tokio::test]
-async fn aria2_real_lifecycle_smoke_test() {
+fn locate_test_aria2c() -> Option<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| Path::new(".").to_path_buf());
-    let Some(aria2c) = find_aria2c(&exe_dir, std::env::var_os("PATH").as_deref()) else {
+    find_aria2c(&exe_dir, std::env::var_os("PATH").as_deref())
+}
+
+fn spawn_test_aria2(aria2c: PathBuf, conf: PathBuf) -> (Aria2Process, Aria2Rpc) {
+    let port = pick_port(0).unwrap();
+    let secret = generate_secret().unwrap();
+    let proc = Aria2Process::spawn(&SpawnConfig {
+        aria2c,
+        conf,
+        port,
+        secret: secret.clone(),
+        pass_secret_on_cli: true,
+    })
+    .unwrap();
+    let rpc = Aria2Rpc::new(port, Some(secret));
+    (proc, rpc)
+}
+
+#[tokio::test]
+async fn aria2_real_lifecycle_smoke_test() {
+    let Some(aria2c) = locate_test_aria2c() else {
         eprintln!("skipping aria2_real_lifecycle_smoke_test: aria2c not found");
         return;
     };
@@ -26,23 +45,12 @@ async fn aria2_real_lifecycle_smoke_test() {
     std::fs::create_dir_all(&dl_dir).unwrap();
     let paths = ensure_initialized(dir.path(), &dl_dir).unwrap();
 
-    let port = pick_port(16800).unwrap();
-    let secret = generate_secret().unwrap();
-
-    let mut proc = Aria2Process::spawn(&SpawnConfig {
-        aria2c,
-        conf: paths.conf,
-        port,
-        secret: secret.clone(),
-    })
-    .unwrap();
-
-    let mut rpc = Aria2Rpc::new(port, Some(secret));
+    let (mut proc, mut rpc) = spawn_test_aria2(aria2c, paths.conf);
     let version = proc
         .wait_ready(&mut rpc, Duration::from_secs(10))
         .await
         .expect("aria2c failed to become ready");
-    assert!(!version.is_empty());
+    assert_ne!(version, "");
 
     let initial_snap = rpc.poll_snapshot().await.unwrap();
     assert_eq!(initial_snap.global_stat.num_active, 0);
@@ -62,9 +70,10 @@ async fn aria2_real_lifecycle_smoke_test() {
         )
         .await
         .unwrap();
-
-    let status = rpc.tell_status(&gid, None).await.unwrap();
-    assert_eq!(status.status, TaskStatus::Paused);
+    assert_eq!(
+        rpc.tell_status(&gid, None).await.unwrap().status,
+        TaskStatus::Paused
+    );
 
     let mut global_update = BTreeMap::new();
     global_update.insert("split".to_string(), "4".to_string());
@@ -84,18 +93,12 @@ async fn aria2_real_lifecycle_smoke_test() {
         ),
         "unexpected shutdown outcome: {report:?}"
     );
-
-    // Confirm RPC socket is no longer accepting connections.
     assert!(rpc.get_version().await.is_err());
 }
 
 #[tokio::test]
 async fn aria2_invalid_conf_reports_exited_with_stderr() {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| Path::new(".").to_path_buf());
-    let Some(aria2c) = find_aria2c(&exe_dir, std::env::var_os("PATH").as_deref()) else {
+    let Some(aria2c) = locate_test_aria2c() else {
         eprintln!("skipping aria2_invalid_conf_reports_exited_with_stderr: aria2c not found");
         return;
     };
@@ -105,18 +108,7 @@ async fn aria2_invalid_conf_reports_exited_with_stderr() {
     // Valid option key with out-of-range value is deterministically rejected by aria2 1.37.
     std::fs::write(&conf, "max-connection-per-server=999\n").unwrap();
 
-    let port = pick_port(16801).unwrap();
-    let secret = generate_secret().unwrap();
-
-    let mut proc = Aria2Process::spawn(&SpawnConfig {
-        aria2c,
-        conf,
-        port,
-        secret: secret.clone(),
-    })
-    .unwrap();
-
-    let mut rpc = Aria2Rpc::new(port, Some(secret));
+    let (mut proc, mut rpc) = spawn_test_aria2(aria2c, conf);
     let err = proc
         .wait_ready(&mut rpc, Duration::from_secs(10))
         .await

@@ -6,11 +6,9 @@ import {
     FluxTextField,
     FluxNumberStepper,
     FluxSegmented,
-    FluxSegmented2,
-    FluxSegmented3,
     FluxSwitch,
 } from "../../components/controls.slint";
-import { SectionHeader, SettingsCard, CardDivider, SettingRow } from "common.slint";
+import { SectionHeader, SettingsCard, CardDivider, SettingRow, StackedSettingRow } from "common.slint";
 
 export component RpcSection inherits VerticalLayout {
     in property <bool> highlighted: false;
@@ -79,7 +77,7 @@ export component RpcSection inherits VerticalLayout {
         }
 
         CardDivider {}
-        if active-rpc-endpoint != "": SettingRow {
+        if active-rpc-endpoint != "": StackedSettingRow {
             label: @tr("Active RPC endpoint");
             hint: @tr("Use this URL in browser extensions or external web UIs");
 
@@ -87,7 +85,7 @@ export component RpcSection inherits VerticalLayout {
                 spacing: Theme.sp-2;
 
                 FluxTextField {
-                    width: 216px;
+                    horizontal-stretch: 1;
                     text: active-rpc-endpoint;
                     read-only: true;
                 }
@@ -96,6 +94,7 @@ export component RpcSection inherits VerticalLayout {
                     alignment: center;
                     FluxIconButton {
                         icon: @image-url("../../icons/copy.svg");
+                        tooltip: @tr("Copy");
                         clicked => { root.copy-text(root.active-rpc-endpoint); }
                     }
                 }
@@ -111,7 +110,7 @@ export component RpcSection inherits VerticalLayout {
                 : @tr("Port 1–65535 (default 6800). Takes effect after restart.");
 
             FluxTextField {
-                width: 120px;
+                width: 140px;
                 text <=> root.setting-rpc-port;
                 placeholder: "6800";
                 invalid: rpc-port-invalid;
@@ -139,7 +138,7 @@ export component RpcSection inherits VerticalLayout {
 
         CardDivider {}
 
-        SettingRow {
+        StackedSettingRow {
             label: @tr("RPC secret token");
             hint: @tr("Leave empty to auto-generate a random secret on each launch");
 
@@ -147,7 +146,7 @@ export component RpcSection inherits VerticalLayout {
                 spacing: Theme.sp-2;
 
                 FluxTextField {
-                    width: 172px;
+                    horizontal-stretch: 1;
                     text <=> root.setting-rpc-secret;
                     placeholder: @tr("Auto-generated");
                     accepted(v) => { root.apply-setting("rpc-secret", v); }
@@ -158,6 +157,7 @@ export component RpcSection inherits VerticalLayout {
                     alignment: center;
                     FluxIconButton {
                         icon: @image-url("../../icons/copy.svg");
+                        tooltip: @tr("Copy");
                         clicked => { root.copy-text(root.setting-rpc-secret); }
                     }
                 }
@@ -343,11 +343,11 @@ export component BehaviorSection inherits VerticalLayout {
             label: @tr("After all downloads complete");
             hint: @tr("Power action triggered when all active downloads finish (60s delay before shutdown)");
 
-            FluxSegmented3 {
-                width: 228px;
-                option-0: @tr("None");
-                option-1: @tr("Sleep");
-                option-2: @tr("Shutdown");
+            FluxSegmented {
+                width: 252px;
+                font-size: Theme.fs-sm;
+                accessible-label: @tr("After all downloads complete");
+                options: [@tr("None"), @tr("Sleep"), @tr("Shutdown")];
                 current <=> root.pref-after-all-done;
                 selected(idx) => { root.set-after-all-done(idx); }
             }
@@ -403,11 +403,11 @@ export component AppearanceSection inherits VerticalLayout {
         SettingRow {
             label: @tr("Theme");
 
-            FluxSegmented3 {
-                width: 228px;
-                option-0: @tr("System");
-                option-1: @tr("Light");
-                option-2: @tr("Dark");
+            FluxSegmented {
+                width: 252px;
+                font-size: Theme.fs-sm;
+                accessible-label: @tr("Theme");
+                options: [@tr("System"), @tr("Light"), @tr("Dark")];
                 current <=> root.theme-index;
                 selected(idx) => { root.set-theme-mode(idx); }
             }
@@ -418,10 +418,11 @@ export component AppearanceSection inherits VerticalLayout {
         SettingRow {
             label: @tr("Language");
 
-            FluxSegmented2 {
-                width: 200px;
-                option-0: "繁體中文";
-                option-1: "English";
+            FluxSegmented {
+                width: 216px;
+                font-size: Theme.fs-sm;
+                accessible-label: @tr("Language");
+                options: ["繁體中文", "English"];
                 current <=> root.lang-index;
                 selected(idx) => { root.set-language(idx); }
             }
@@ -504,11 +505,11 @@ export component AdvancedSection inherits VerticalLayout {
             label: @tr("Automatic updates");
             hint: @tr("Choose whether to check GitHub Releases automatically or update manually; user config is preserved");
 
-            FluxSegmented3 {
-                width: 244px;
-                option-0: @tr("Manual");
-                option-1: @tr("Notify");
-                option-2: @tr("Auto");
+            FluxSegmented {
+                width: 264px;
+                font-size: Theme.fs-sm;
+                accessible-label: @tr("Automatic updates");
+                options: [@tr("Manual"), @tr("Notify"), @tr("Auto")];
                 current <=> root.pref-update-mode;
                 selected(idx) => { root.set-update-mode(idx); }
             }
@@ -597,12 +598,12 @@ export component AdvancedSection inherits VerticalLayout {
 
         CardDivider {}
 
-        SettingRow {
+        StackedSettingRow {
             label: @tr("Log level");
             hint: @tr("Verbosity of aria2 diagnostic logging");
 
             FluxSegmented {
-                width: 270px;
+                max-width: 380px;
                 options: ["debug", "info", "notice", "warn", "error"];
                 current <=> root.setting-log-level-index;
                 selected(idx) => {
@@ -661,46 +662,55 @@ export component AdvancedSection inherits VerticalLayout {
                 }
             }
 
-            HorizontalLayout {
+            VerticalLayout {
                 spacing: Theme.sp-2;
-                alignment: start;
 
-                FluxButton {
-                    text: @tr("Open aria2.conf");
-                    icon: @image-url("../../icons/file-open.svg");
-                    has-icon: true;
-                    variant: ButtonVariant.primary;
-                    compact: true;
-                    clicked => { root.open-conf(); }
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    alignment: start;
+
+                    FluxButton {
+                        text: @tr("Open aria2.conf");
+                        icon: @image-url("../../icons/file-open.svg");
+                        has-icon: true;
+                        variant: ButtonVariant.primary;
+                        compact: true;
+                        clicked => { root.open-conf(); }
+                    }
+
+                    FluxButton {
+                        text: @tr("Open Config Folder");
+                        icon: @image-url("../../icons/folder.svg");
+                        has-icon: true;
+                        variant: ButtonVariant.secondary;
+                        compact: true;
+                        clicked => { root.open-conf-dir(); }
+                    }
                 }
 
-                FluxButton {
-                    text: @tr("Open Config Folder");
-                    icon: @image-url("../../icons/folder.svg");
-                    has-icon: true;
-                    variant: ButtonVariant.secondary;
-                    compact: true;
-                    clicked => { root.open-conf-dir(); }
-                }
+                HorizontalLayout {
+                    spacing: Theme.sp-2;
+                    alignment: start;
 
-                FluxButton {
-                    text: @tr("Reload Config");
-                    icon: @image-url("../../icons/refresh.svg");
-                    has-icon: true;
-                    variant: ButtonVariant.secondary;
-                    compact: true;
-                    clicked => { root.reload-conf(); }
-                }
+                    FluxButton {
+                        text: @tr("Reload Config");
+                        icon: @image-url("../../icons/refresh.svg");
+                        has-icon: true;
+                        variant: ButtonVariant.secondary;
+                        compact: true;
+                        clicked => { root.reload-conf(); }
+                    }
 
-                FluxButton {
-                    text: @tr("Restart Backend");
-                    icon: @image-url("../../icons/refresh.svg");
-                    has-icon: true;
-                    variant: sync-status == SyncStatus.restart-required
-                        ? ButtonVariant.primary
-                        : ButtonVariant.secondary;
-                    compact: true;
-                    clicked => { root.restart-backend(); }
+                    FluxButton {
+                        text: @tr("Restart Backend");
+                        icon: @image-url("../../icons/refresh.svg");
+                        has-icon: true;
+                        variant: sync-status == SyncStatus.restart-required
+                            ? ButtonVariant.primary
+                            : ButtonVariant.secondary;
+                        compact: true;
+                        clicked => { root.restart-backend(); }
+                    }
                 }
             }
         }

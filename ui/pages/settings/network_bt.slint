@@ -6,7 +6,7 @@ import {
     FluxNumberStepper,
     FluxSwitch,
 } from "../../components/controls.slint";
-import { SectionHeader, SettingsCard, CardDivider, SettingRow } from "common.slint";
+import { SectionHeader, SettingsCard, CardDivider, SettingRow, StackedSettingRow } from "common.slint";
 
 export component NetworkSection inherits VerticalLayout {
     in property <bool> highlighted: false;
@@ -19,7 +19,6 @@ export component NetworkSection inherits VerticalLayout {
 
     pure callback validate-setting(string, string) -> bool;
     callback apply-setting(string, string);
-    callback update-public-trackers();
 
     property <bool> proxy-invalid: false;
 
@@ -59,14 +58,13 @@ export component NetworkSection inherits VerticalLayout {
 
     SettingsCard {
         highlighted: root.highlighted;
-        SettingRow {
+        StackedSettingRow {
             label: @tr("Proxy server");
             hint: proxy-invalid
                 ? @tr("Invalid proxy address. Example: http://127.0.0.1:7890")
                 : @tr("Leave empty to disable proxy");
 
             FluxTextField {
-                width: 224px;
                 text <=> root.setting-proxy;
                 placeholder: "http://127.0.0.1:7890";
                 invalid: proxy-invalid;
@@ -94,12 +92,11 @@ export component NetworkSection inherits VerticalLayout {
 
         CardDivider {}
 
-        SettingRow {
+        StackedSettingRow {
             label: @tr("Bypass proxy for hosts");
             hint: @tr("Comma-separated hostnames or domains to connect directly");
 
             FluxTextField {
-                width: 224px;
                 text <=> root.setting-no-proxy;
                 placeholder: "localhost,127.0.0.1,*.lan";
                 accepted(v) => { root.apply-setting("no-proxy", v); }
@@ -109,7 +106,7 @@ export component NetworkSection inherits VerticalLayout {
 
         CardDivider {}
 
-        SettingRow {
+        StackedSettingRow {
             label: @tr("Custom User-Agent");
             hint: @tr("Spoof a browser UA when servers block default aria2 requests");
 
@@ -117,7 +114,7 @@ export component NetworkSection inherits VerticalLayout {
                 spacing: Theme.sp-2;
 
                 FluxTextField {
-                    width: 176px;
+                    horizontal-stretch: 1;
                     text <=> root.setting-user-agent;
                     placeholder: @tr("aria2 default");
                     accepted(v) => { root.apply-setting("user-agent", v); }
@@ -127,7 +124,7 @@ export component NetworkSection inherits VerticalLayout {
                 VerticalLayout {
                     alignment: center;
                     FluxButton {
-                        text: "Chrome";
+                        text: @tr("Chrome");
                         variant: ButtonVariant.secondary;
                         compact: true;
                         clicked => {
@@ -251,7 +248,7 @@ export component BitTorrentSection inherits VerticalLayout {
                 : @tr("0 = stop seeding immediately after download completes");
 
             FluxTextField {
-                width: 120px;
+                width: 140px;
                 text <=> root.setting-seed-ratio;
                 placeholder: "1.0";
                 invalid: seed-ratio-invalid;

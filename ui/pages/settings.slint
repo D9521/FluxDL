@@ -1,5 +1,17 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, SyncStatus, ConfErrorKind, SettingSearchHit, UpdateStatus } from "../theme.slint";
+import {
+    Theme,
+    SyncStatus,
+    ConfErrorKind,
+    SettingSearchHit,
+    UpdateStatus,
+    DownloadSettingsData,
+    SpeedSettingsData,
+    NetworkSettingsData,
+    BitTorrentSettingsData,
+    RpcSettingsData,
+    AppPrefsData,
+} from "../theme.slint";
 import { FluxIconButton } from "../components/controls.slint";
 import { CategoryNavItem } from "settings/common.slint";
 import { DownloadsSection, SpeedLimitsSection } from "settings/downloads_speed.slint";
@@ -12,66 +24,18 @@ import {
 } from "settings/rpc_behavior_advanced.slint";
 
 export component SettingsPage inherits Rectangle {
-    // Downloads settings
-    in-out property <string> setting-dir: "";
-    in-out property <int> setting-max-concurrent: 5;
-    in-out property <int> setting-max-conn-per-server: 16;
-    in-out property <int> setting-split: 16;
-    in-out property <bool> setting-continue: true;
-    in-out property <bool> setting-auto-rename: true;
-    in-out property <bool> setting-allow-overwrite: false;
-    in-out property <int> setting-file-alloc-index: 0;
-    in-out property <string> setting-disk-cache: "16M";
-    in-out property <bool> setting-check-integrity: false;
+    // Grouped settings structs
+    in-out property <DownloadSettingsData> dl-settings;
+    in-out property <SpeedSettingsData> speed-settings;
+    in-out property <NetworkSettingsData> net-settings;
+    in-out property <BitTorrentSettingsData> bt-settings;
+    in-out property <RpcSettingsData> rpc-settings;
+    in-out property <AppPrefsData> prefs;
 
-    // Speed limit settings
-    in-out property <string> setting-down-limit: "0";
-    in-out property <string> setting-up-limit: "0";
-    in-out property <string> setting-task-down-limit: "0";
-    in-out property <string> setting-task-up-limit: "0";
-    in-out property <string> setting-lowest-speed: "0";
-
-    // Network & connection settings
-    in-out property <string> setting-proxy: "";
-    in-out property <string> setting-no-proxy: "";
-    in-out property <string> setting-user-agent: "";
-    in-out property <int> setting-timeout: 60;
-    in-out property <int> setting-max-tries: 5;
-    in-out property <int> setting-retry-wait: 5;
-
-    // BitTorrent settings
-    in-out property <string> setting-seed-ratio: "1.0";
-    in-out property <int> setting-seed-time: 0;
-    in-out property <bool> setting-enable-dht: true;
-    in-out property <bool> setting-enable-pex: true;
-    in-out property <bool> setting-enable-lpd: false;
-    in-out property <int> setting-bt-max-peers: 55;
-    in-out property <string> setting-listen-port: "6881-6999";
-    in-out property <bool> setting-bt-save-metadata: false;
-    in-out property <bool> setting-bt-force-encryption: false;
-    in-out property <string> setting-bt-tracker: "";
+    // Runtime & advanced state
     in property <bool> updating-trackers: false;
-
-    // Aria2 RPC settings
-    in-out property <string> setting-rpc-port: "6800";
-    in-out property <string> setting-rpc-secret: "";
-    in-out property <bool> setting-rpc-allow-origin: false;
-    in-out property <bool> setting-rpc-listen-all: false;
     in property <string> active-rpc-endpoint: "";
-
-    // UI & desktop behavior preferences
-    in-out property <int> theme-index: 0;
-    in-out property <int> lang-index: 0;
-    in-out property <bool> pref-close-to-tray: true;
-    in-out property <bool> pref-autostart: false;
-    in-out property <bool> pref-notify-complete: true;
-    in-out property <bool> pref-clipboard-prefill: true;
-    in-out property <bool> pref-watch-clipboard: false;
-    in-out property <bool> pref-default-delete-files: false;
-    in-out property <int> pref-after-all-done: 0;
     in property <bool> shutdown-pending: false;
-
-    // Sync & advanced state
     in property <string> conf-path: "";
     in property <bool> conf-is-custom: false;
     in property <SyncStatus> sync-status: SyncStatus.synced;
@@ -82,7 +46,6 @@ export component SettingsPage inherits Rectangle {
     in-out property <int> setting-save-session-interval: 30;
     in-out property <int> setting-log-level-index: 3;
     in property <string> current-version: "";
-    in-out property <int> pref-update-mode: 1;
     in property <UpdateStatus> update-status: UpdateStatus.idle;
     in property <string> update-version: "";
     in property <string> update-detail: "";
@@ -295,6 +258,7 @@ export component SettingsPage inherits Rectangle {
                                 width: 18px;
                                 height: 18px;
                                 icon: @image-url("../icons/close.svg");
+                                tooltip: @tr("Clear search");
                                 clicked => {
                                     root.settings-search-query = "";
                                     root.settings-search-changed("");
@@ -331,40 +295,47 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
-                    for hit in settings-search-results: Rectangle {
-                        min-height: 40px;
-                        border-radius: Theme.radius-sm;
-                        background: hit-touch.pressed ? Theme.surface-pressed
-                            : hit-touch.has-hover ? Theme.surface-hover
-                            : transparent;
-                        animate background { duration: Theme.anim; }
-
+                    ScrollView {
+                        vertical-stretch: 1;
                         VerticalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            padding-top: 6px;
-                            padding-bottom: 6px;
-                            spacing: 2px;
+                            spacing: 4px;
+                            alignment: start;
 
-                            Text {
-                                text: hit.title;
-                                color: Theme.text;
-                                font-size: Theme.fs-xs;
-                                font-weight: 500;
-                                overflow: elide;
+                            for hit in settings-search-results: Rectangle {
+                                border-radius: Theme.radius-sm;
+                                background: hit-touch.pressed ? Theme.surface-pressed
+                                    : hit-touch.has-hover ? Theme.surface-hover
+                                    : transparent;
+                                animate background { duration: Theme.anim; }
+
+                                VerticalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    padding-top: 7px;
+                                    padding-bottom: 7px;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: hit.title;
+                                        color: Theme.text;
+                                        font-size: Theme.fs-xs;
+                                        font-weight: 500;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: hit.category;
+                                        color: Theme.text-3;
+                                        font-size: 10px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                hit-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.jump-and-highlight(hit.section-index); }
+                                }
                             }
-
-                            Text {
-                                text: hit.category;
-                                color: Theme.text-3;
-                                font-size: 10px;
-                                overflow: elide;
-                            }
-                        }
-
-                        hit-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.jump-and-highlight(hit.section-index); }
                         }
                     }
                 }
@@ -467,16 +438,16 @@ export component SettingsPage inherits Rectangle {
 
                 sec-downloads := DownloadsSection {
                     highlighted: root.highlighted-section == 0;
-                    setting-dir <=> root.setting-dir;
-                    setting-max-concurrent <=> root.setting-max-concurrent;
-                    setting-max-conn-per-server <=> root.setting-max-conn-per-server;
-                    setting-split <=> root.setting-split;
-                    setting-continue <=> root.setting-continue;
-                    setting-auto-rename <=> root.setting-auto-rename;
-                    setting-allow-overwrite <=> root.setting-allow-overwrite;
-                    setting-file-alloc-index <=> root.setting-file-alloc-index;
-                    setting-disk-cache <=> root.setting-disk-cache;
-                    setting-check-integrity <=> root.setting-check-integrity;
+                    setting-dir <=> root.dl-settings.dir;
+                    setting-max-concurrent <=> root.dl-settings.max-concurrent;
+                    setting-max-conn-per-server <=> root.dl-settings.max-conn-per-server;
+                    setting-split <=> root.dl-settings.split;
+                    setting-continue <=> root.dl-settings.continue-dl;
+                    setting-auto-rename <=> root.dl-settings.auto-rename;
+                    setting-allow-overwrite <=> root.dl-settings.allow-overwrite;
+                    setting-file-alloc-index <=> root.dl-settings.file-alloc-index;
+                    setting-disk-cache <=> root.dl-settings.disk-cache;
+                    setting-check-integrity <=> root.dl-settings.check-integrity;
                     validate-setting(k, v) => { root.validate-setting(k, v) }
                     pick-download-dir => { root.pick-download-dir(); }
                     apply-setting(k, v) => { root.apply-setting(k, v); }
@@ -484,23 +455,23 @@ export component SettingsPage inherits Rectangle {
 
                 sec-speed := SpeedLimitsSection {
                     highlighted: root.highlighted-section == 1;
-                    setting-down-limit <=> root.setting-down-limit;
-                    setting-up-limit <=> root.setting-up-limit;
-                    setting-task-down-limit <=> root.setting-task-down-limit;
-                    setting-task-up-limit <=> root.setting-task-up-limit;
-                    setting-lowest-speed <=> root.setting-lowest-speed;
+                    setting-down-limit <=> root.speed-settings.down-limit;
+                    setting-up-limit <=> root.speed-settings.up-limit;
+                    setting-task-down-limit <=> root.speed-settings.task-down-limit;
+                    setting-task-up-limit <=> root.speed-settings.task-up-limit;
+                    setting-lowest-speed <=> root.speed-settings.lowest-speed;
                     validate-setting(k, v) => { root.validate-setting(k, v) }
                     apply-setting(k, v) => { root.apply-setting(k, v); }
                 }
 
                 sec-network := NetworkSection {
                     highlighted: root.highlighted-section == 2;
-                    setting-proxy <=> root.setting-proxy;
-                    setting-no-proxy <=> root.setting-no-proxy;
-                    setting-user-agent <=> root.setting-user-agent;
-                    setting-timeout <=> root.setting-timeout;
-                    setting-max-tries <=> root.setting-max-tries;
-                    setting-retry-wait <=> root.setting-retry-wait;
+                    setting-proxy <=> root.net-settings.proxy;
+                    setting-no-proxy <=> root.net-settings.no-proxy;
+                    setting-user-agent <=> root.net-settings.user-agent;
+                    setting-timeout <=> root.net-settings.timeout;
+                    setting-max-tries <=> root.net-settings.max-tries;
+                    setting-retry-wait <=> root.net-settings.retry-wait;
                     validate-setting(k, v) => { root.validate-setting(k, v) }
                     apply-setting(k, v) => { root.apply-setting(k, v); }
                 }
@@ -508,16 +479,16 @@ export component SettingsPage inherits Rectangle {
                 sec-bt := BitTorrentSection {
                     highlighted: root.highlighted-section == 3;
                     updating-trackers: root.updating-trackers;
-                    setting-seed-ratio <=> root.setting-seed-ratio;
-                    setting-seed-time <=> root.setting-seed-time;
-                    setting-enable-dht <=> root.setting-enable-dht;
-                    setting-enable-pex <=> root.setting-enable-pex;
-                    setting-enable-lpd <=> root.setting-enable-lpd;
-                    setting-bt-max-peers <=> root.setting-bt-max-peers;
-                    setting-listen-port <=> root.setting-listen-port;
-                    setting-bt-save-metadata <=> root.setting-bt-save-metadata;
-                    setting-bt-force-encryption <=> root.setting-bt-force-encryption;
-                    setting-bt-tracker <=> root.setting-bt-tracker;
+                    setting-seed-ratio <=> root.bt-settings.seed-ratio;
+                    setting-seed-time <=> root.bt-settings.seed-time;
+                    setting-enable-dht <=> root.bt-settings.enable-dht;
+                    setting-enable-pex <=> root.bt-settings.enable-pex;
+                    setting-enable-lpd <=> root.bt-settings.enable-lpd;
+                    setting-bt-max-peers <=> root.bt-settings.max-peers;
+                    setting-listen-port <=> root.bt-settings.listen-port;
+                    setting-bt-save-metadata <=> root.bt-settings.save-metadata;
+                    setting-bt-force-encryption <=> root.bt-settings.force-encryption;
+                    setting-bt-tracker <=> root.bt-settings.tracker;
                     validate-setting(k, v) => { root.validate-setting(k, v) }
                     apply-setting(k, v) => { root.apply-setting(k, v); }
                     update-public-trackers => { root.update-public-trackers(); }
@@ -525,10 +496,10 @@ export component SettingsPage inherits Rectangle {
 
                 sec-rpc := RpcSection {
                     highlighted: root.highlighted-section == 4;
-                    setting-rpc-port <=> root.setting-rpc-port;
-                    setting-rpc-secret <=> root.setting-rpc-secret;
-                    setting-rpc-allow-origin <=> root.setting-rpc-allow-origin;
-                    setting-rpc-listen-all <=> root.setting-rpc-listen-all;
+                    setting-rpc-port <=> root.rpc-settings.port;
+                    setting-rpc-secret <=> root.rpc-settings.secret;
+                    setting-rpc-allow-origin <=> root.rpc-settings.allow-origin;
+                    setting-rpc-listen-all <=> root.rpc-settings.listen-all;
                     active-rpc-endpoint: root.active-rpc-endpoint;
                     sync-status: root.sync-status;
                     validate-setting(k, v) => { root.validate-setting(k, v) }
@@ -541,13 +512,13 @@ export component SettingsPage inherits Rectangle {
 
                 sec-behavior := BehaviorSection {
                     highlighted: root.highlighted-section == 5;
-                    pref-close-to-tray <=> root.pref-close-to-tray;
-                    pref-autostart <=> root.pref-autostart;
-                    pref-notify-complete <=> root.pref-notify-complete;
-                    pref-clipboard-prefill <=> root.pref-clipboard-prefill;
-                    pref-watch-clipboard <=> root.pref-watch-clipboard;
-                    pref-default-delete-files <=> root.pref-default-delete-files;
-                    pref-after-all-done <=> root.pref-after-all-done;
+                    pref-close-to-tray <=> root.prefs.close-to-tray;
+                    pref-autostart <=> root.prefs.autostart;
+                    pref-notify-complete <=> root.prefs.notify-complete;
+                    pref-clipboard-prefill <=> root.prefs.clipboard-prefill;
+                    pref-watch-clipboard <=> root.prefs.watch-clipboard;
+                    pref-default-delete-files <=> root.prefs.default-delete-files;
+                    pref-after-all-done <=> root.prefs.after-all-done;
                     shutdown-pending: root.shutdown-pending;
                     set-close-to-tray(on) => { root.set-close-to-tray(on); }
                     set-autostart(on) => { root.set-autostart(on); }
@@ -561,8 +532,8 @@ export component SettingsPage inherits Rectangle {
 
                 sec-appearance := AppearanceSection {
                     highlighted: root.highlighted-section == 6;
-                    theme-index <=> root.theme-index;
-                    lang-index <=> root.lang-index;
+                    theme-index <=> root.prefs.theme-index;
+                    lang-index <=> root.prefs.lang-index;
                     set-theme-mode(idx) => { root.set-theme-mode(idx); }
                     set-language(idx) => { root.set-language(idx); }
                 }
@@ -579,7 +550,7 @@ export component SettingsPage inherits Rectangle {
                     setting-save-session-interval <=> root.setting-save-session-interval;
                     setting-log-level-index <=> root.setting-log-level-index;
                     current-version: root.current-version;
-                    pref-update-mode <=> root.pref-update-mode;
+                    pref-update-mode <=> root.prefs.update-mode;
                     update-status: root.update-status;
                     update-version: root.update-version;
                     update-detail: root.update-detail;

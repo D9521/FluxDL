@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use super::split_parent_and_name;
+
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const RETRY_DELAYS_MS: [u64; 5] = [20, 40, 80, 160, 320];
 
@@ -20,6 +22,10 @@ impl TempFileGuard {
         Self { path, active: true }
     }
 
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
     fn disarm(&mut self) {
         self.active = false;
     }
@@ -27,13 +33,23 @@ impl TempFileGuard {
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
-        if self.active {
-            let _ = fs::remove_file(&self.path);
+        if self.active
+            && let Err(err) = fs::remove_file(&self.path)
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            crate::logging::warn(&format!(
+                "failed to remove temp file {}: {err}",
+                self.path.display()
+            ));
         }
     }
 }
 
 /// Atomically writes `bytes` to `path` by syncing a sibling temp file and renaming it into place.
+///
+/// # Errors
+///
+/// Returns an `io::Error` if `path` has no file name or any file creation, sync, or rename fails.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_with(path, bytes, |_| Ok(()))
 }
@@ -43,37 +59,32 @@ fn atomic_write_with(
     bytes: &[u8],
     before_rename: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let Some(file_name) = path.file_name() else {
+    let Some((parent, file_name)) = split_parent_and_name(path) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "target path has no file name",
         ));
     };
 
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-
     let pid = std::process::id();
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".{}.{}.{}.tmp", file_name.to_string_lossy(), pid, seq);
+    let tmp_name = format!(".{}.{pid}.{seq}.tmp", file_name.to_string_lossy());
     let tmp_path = parent.join(tmp_name);
 
-    let mut guard = TempFileGuard::new(tmp_path.clone());
+    // Open with `create_new` first so `TempFileGuard` only owns a file we actually created.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)?;
+    let mut guard = TempFileGuard::new(tmp_path);
 
-    {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        // Close handle before invoking hook or renaming (required on Windows).
-    }
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    // Close handle before invoking hook or renaming (required on Windows).
+    drop(file);
 
-    before_rename(&tmp_path)?;
-    retry_rename(&tmp_path, path)?;
+    before_rename(guard.path())?;
+    retry_rename(guard.path(), path)?;
     guard.disarm();
     Ok(())
 }
@@ -93,7 +104,18 @@ fn retry_rename(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn is_retryable_rename_error(err: &io::Error) -> bool {
-    err.kind() == io::ErrorKind::PermissionDenied || matches!(err.raw_os_error(), Some(5 | 32))
+    if err.kind() == io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED (5) and ERROR_SHARING_VIOLATION (32)
+        matches!(err.raw_os_error(), Some(5 | 32))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 #[cfg(test)]

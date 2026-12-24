@@ -14,7 +14,7 @@ pub const MIN_WINDOW_HEIGHT: u32 = 540;
 /// Maximum number of recently used download directories remembered for quick selection.
 pub const MAX_RECENT_DIRS: usize = 5;
 
-/// Color theme preference for the FluxDL window.
+/// Color theme preference for the `FluxDL` window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeMode {
     #[default]
@@ -24,20 +24,40 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            ThemeMode::System => "system",
-            ThemeMode::Light => "light",
-            ThemeMode::Dark => "dark",
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
         }
     }
 
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "system" => Some(ThemeMode::System),
-            "light" => Some(ThemeMode::Light),
-            "dark" => Some(ThemeMode::Dark),
+            "system" => Some(Self::System),
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
             _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn to_index(self) -> i32 {
+        match self {
+            Self::System => 0,
+            Self::Light => 1,
+            Self::Dark => 2,
+        }
+    }
+
+    #[must_use]
+    pub fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::Light,
+            2 => Self::Dark,
+            _ => Self::System,
         }
     }
 }
@@ -51,19 +71,34 @@ pub enum Lang {
 }
 
 impl Lang {
+    #[must_use]
     pub fn as_code(self) -> &'static str {
         match self {
-            Lang::ZhTw => "zh_TW",
-            Lang::En => "en",
+            Self::ZhTw => "zh_TW",
+            Self::En => "en",
         }
     }
 
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
-            "zh_TW" | "zh-TW" | "zh_tw" | "zh-tw" => Some(Lang::ZhTw),
-            "en" | "EN" | "en_US" | "en-US" => Some(Lang::En),
+            "zh_TW" | "zh-TW" | "zh_tw" | "zh-tw" => Some(Self::ZhTw),
+            "en" | "EN" | "en_US" | "en-US" => Some(Self::En),
             _ => None,
         }
+    }
+
+    #[must_use]
+    pub fn to_index(self) -> i32 {
+        match self {
+            Self::ZhTw => 0,
+            Self::En => 1,
+        }
+    }
+
+    #[must_use]
+    pub fn from_index(idx: i32) -> Self {
+        if idx == 1 { Self::En } else { Self::ZhTw }
     }
 }
 
@@ -77,36 +112,40 @@ pub enum AfterAllDone {
 }
 
 impl AfterAllDone {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            AfterAllDone::None => "none",
-            AfterAllDone::Sleep => "sleep",
-            AfterAllDone::Shutdown => "shutdown",
+            Self::None => "none",
+            Self::Sleep => "sleep",
+            Self::Shutdown => "shutdown",
         }
     }
 
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "none" => Some(AfterAllDone::None),
-            "sleep" => Some(AfterAllDone::Sleep),
-            "shutdown" => Some(AfterAllDone::Shutdown),
+            "none" => Some(Self::None),
+            "sleep" => Some(Self::Sleep),
+            "shutdown" => Some(Self::Shutdown),
             _ => None,
         }
     }
 
+    #[must_use]
     pub fn to_index(self) -> i32 {
         match self {
-            AfterAllDone::None => 0,
-            AfterAllDone::Sleep => 1,
-            AfterAllDone::Shutdown => 2,
+            Self::None => 0,
+            Self::Sleep => 1,
+            Self::Shutdown => 2,
         }
     }
 
+    #[must_use]
     pub fn from_index(idx: i32) -> Self {
         match idx {
-            1 => AfterAllDone::Sleep,
-            2 => AfterAllDone::Shutdown,
-            _ => AfterAllDone::None,
+            1 => Self::Sleep,
+            2 => Self::Shutdown,
+            _ => Self::None,
         }
     }
 }
@@ -124,42 +163,50 @@ pub enum UpdateMode {
 }
 
 impl UpdateMode {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            UpdateMode::Off => "off",
-            UpdateMode::Notify => "notify",
-            UpdateMode::Auto => "auto",
+            Self::Off => "off",
+            Self::Notify => "notify",
+            Self::Auto => "auto",
         }
     }
 
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "off" | "manual" | "false" | "0" => Some(UpdateMode::Off),
-            "notify" | "check" => Some(UpdateMode::Notify),
-            "auto" | "install" | "true" | "1" => Some(UpdateMode::Auto),
+            "off" | "manual" | "false" | "0" => Some(Self::Off),
+            "notify" | "check" => Some(Self::Notify),
+            "auto" | "install" | "true" | "1" => Some(Self::Auto),
             _ => None,
         }
     }
 
+    #[must_use]
     pub fn to_index(self) -> i32 {
         match self {
-            UpdateMode::Off => 0,
-            UpdateMode::Notify => 1,
-            UpdateMode::Auto => 2,
+            Self::Off => 0,
+            Self::Notify => 1,
+            Self::Auto => 2,
         }
     }
 
+    #[must_use]
     pub fn from_index(idx: i32) -> Self {
         match idx {
-            0 => UpdateMode::Off,
-            2 => UpdateMode::Auto,
-            _ => UpdateMode::Notify,
+            0 => Self::Off,
+            2 => Self::Auto,
+            _ => Self::Notify,
         }
     }
 }
 
 /// User interface and desktop behavior preferences persisted in `ui.ini`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "persisted UI settings naturally consist of independent user toggle switches"
+)]
 pub struct UiPrefs {
     pub theme: ThemeMode,
     pub language: Lang,
@@ -186,20 +233,15 @@ impl UiPrefs {
         if trimmed.is_empty() || trimmed.contains('|') || trimmed.chars().any(char::is_control) {
             return false;
         }
-        let prev = self.recent_dirs.clone();
-        self.recent_dirs.retain(|existing| {
-            #[cfg(windows)]
-            {
-                !existing.eq_ignore_ascii_case(trimmed)
-            }
-            #[cfg(not(windows))]
-            {
-                existing != trimmed
-            }
-        });
+        if self.recent_dirs.first().is_some_and(|head| head == trimmed) {
+            return false;
+        }
+
+        self.recent_dirs
+            .retain(|existing| !dirs_equal(existing, trimmed));
         self.recent_dirs.insert(0, trimmed.to_string());
         self.recent_dirs.truncate(MAX_RECENT_DIRS);
-        self.recent_dirs != prev
+        true
     }
 }
 
@@ -224,82 +266,54 @@ impl Default for UiPrefs {
 }
 
 /// Loads `ui.ini`, falling back to defaults on missing files, I/O errors, or invalid values.
+#[must_use]
 pub fn load_prefs(path: &Path) -> UiPrefs {
     let Ok(content) = fs::read_to_string(path) else {
         return UiPrefs::default();
     };
     let doc = ConfDocument::parse(&content);
-    let theme = doc
-        .get("theme")
-        .and_then(ThemeMode::parse)
-        .unwrap_or_default();
-    let language = doc
-        .get("language")
-        .and_then(Lang::parse)
-        .unwrap_or_default();
-    let close_to_tray = doc
-        .get("close-to-tray")
-        .and_then(parse_bool)
-        .unwrap_or(true);
-    let notify_on_complete = doc
-        .get("notify-on-complete")
-        .and_then(parse_bool)
-        .unwrap_or(true);
-    let clipboard_prefill = doc
-        .get("clipboard-prefill")
-        .and_then(parse_bool)
-        .unwrap_or(true);
-    let watch_clipboard = doc
-        .get("watch-clipboard")
-        .and_then(parse_bool)
-        .unwrap_or(false);
-    let default_delete_files = doc
-        .get("default-delete-files")
-        .and_then(parse_bool)
-        .unwrap_or(false);
-    let after_all_done = doc
-        .get("after-all-done")
-        .and_then(AfterAllDone::parse)
-        .unwrap_or_default();
-    let update_mode = doc
-        .get("auto-update")
-        .and_then(UpdateMode::parse)
-        .unwrap_or_default();
-    let window_width = doc
-        .get("window-width")
-        .and_then(|s| s.parse::<u32>().ok())
-        .map(|w| w.clamp(MIN_WINDOW_WIDTH, 3840))
-        .unwrap_or(DEFAULT_WINDOW_WIDTH);
-    let window_height = doc
-        .get("window-height")
-        .and_then(|s| s.parse::<u32>().ok())
-        .map(|h| h.clamp(MIN_WINDOW_HEIGHT, 2160))
-        .unwrap_or(DEFAULT_WINDOW_HEIGHT);
-    let conf_path = doc
-        .get("conf-path")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    let recent_dirs = parse_recent_dirs(doc.get("recent-dirs"));
 
     UiPrefs {
-        theme,
-        language,
-        close_to_tray,
-        notify_on_complete,
-        clipboard_prefill,
-        watch_clipboard,
-        default_delete_files,
-        after_all_done,
-        update_mode,
-        window_width,
-        window_height,
-        conf_path,
-        recent_dirs,
+        theme: doc
+            .get("theme")
+            .and_then(ThemeMode::parse)
+            .unwrap_or_default(),
+        language: doc
+            .get("language")
+            .and_then(Lang::parse)
+            .unwrap_or_default(),
+        close_to_tray: get_bool(&doc, "close-to-tray", true),
+        notify_on_complete: get_bool(&doc, "notify-on-complete", true),
+        clipboard_prefill: get_bool(&doc, "clipboard-prefill", true),
+        watch_clipboard: get_bool(&doc, "watch-clipboard", false),
+        default_delete_files: get_bool(&doc, "default-delete-files", false),
+        after_all_done: doc
+            .get("after-all-done")
+            .and_then(AfterAllDone::parse)
+            .unwrap_or_default(),
+        update_mode: doc
+            .get("auto-update")
+            .and_then(UpdateMode::parse)
+            .unwrap_or_default(),
+        window_width: get_clamped_u32(&doc, "window-width", MIN_WINDOW_WIDTH, 3840)
+            .unwrap_or(DEFAULT_WINDOW_WIDTH),
+        window_height: get_clamped_u32(&doc, "window-height", MIN_WINDOW_HEIGHT, 2160)
+            .unwrap_or(DEFAULT_WINDOW_HEIGHT),
+        conf_path: doc
+            .get("conf-path")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from),
+        recent_dirs: parse_recent_dirs(doc.get("recent-dirs")),
     }
 }
 
 /// Losslessly patches and atomically writes `ui.ini`.
+///
+/// # Errors
+///
+/// Returns an `io::Error` if reading an existing `ui.ini` fails (other than `NotFound`),
+/// patching any preference fails, or writing the file fails.
 pub fn save_prefs(path: &Path, prefs: &UiPrefs) -> io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -307,7 +321,12 @@ pub fn save_prefs(path: &Path, prefs: &UiPrefs) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
 
-    let existing = fs::read_to_string(path).unwrap_or_default();
+    let existing = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err),
+    };
+
     let mut doc = if existing.is_empty() {
         let eol = if cfg!(windows) { "\r\n" } else { "\n" };
         ConfDocument::parse(&format!(
@@ -319,81 +338,89 @@ pub fn save_prefs(path: &Path, prefs: &UiPrefs) -> io::Result<()> {
         ConfDocument::parse(&existing)
     };
 
-    let _ = doc.set("theme", prefs.theme.as_str());
-    let _ = doc.set("language", prefs.language.as_code());
-    let _ = doc.set(
-        "close-to-tray",
-        if prefs.close_to_tray { "true" } else { "false" },
-    );
-    let _ = doc.set(
-        "notify-on-complete",
-        if prefs.notify_on_complete {
-            "true"
-        } else {
-            "false"
-        },
-    );
-    let _ = doc.set(
-        "clipboard-prefill",
-        if prefs.clipboard_prefill {
-            "true"
-        } else {
-            "false"
-        },
-    );
-    let _ = doc.set(
-        "watch-clipboard",
-        if prefs.watch_clipboard {
-            "true"
-        } else {
-            "false"
-        },
-    );
-    let _ = doc.set(
-        "default-delete-files",
-        if prefs.default_delete_files {
-            "true"
-        } else {
-            "false"
-        },
-    );
-    let _ = doc.set("after-all-done", prefs.after_all_done.as_str());
-    let _ = doc.set("auto-update", prefs.update_mode.as_str());
-    let _ = doc.set(
-        "window-width",
-        &prefs.window_width.clamp(MIN_WINDOW_WIDTH, 3840).to_string(),
-    );
-    let _ = doc.set(
-        "window-height",
-        &prefs
-            .window_height
-            .clamp(MIN_WINDOW_HEIGHT, 2160)
-            .to_string(),
-    );
+    let width = prefs.window_width.clamp(MIN_WINDOW_WIDTH, 3840).to_string();
+    let height = prefs
+        .window_height
+        .clamp(MIN_WINDOW_HEIGHT, 2160)
+        .to_string();
+
+    for (key, value) in [
+        ("theme", prefs.theme.as_str()),
+        ("language", prefs.language.as_code()),
+        ("close-to-tray", bool_str(prefs.close_to_tray)),
+        ("notify-on-complete", bool_str(prefs.notify_on_complete)),
+        ("clipboard-prefill", bool_str(prefs.clipboard_prefill)),
+        ("watch-clipboard", bool_str(prefs.watch_clipboard)),
+        ("default-delete-files", bool_str(prefs.default_delete_files)),
+        ("after-all-done", prefs.after_all_done.as_str()),
+        ("auto-update", prefs.update_mode.as_str()),
+        ("window-width", width.as_str()),
+        ("window-height", height.as_str()),
+    ] {
+        set_field(&mut doc, key, value)?;
+    }
 
     match &prefs.conf_path {
         Some(p) if !p.as_os_str().is_empty() => {
-            let _ = doc.set("conf-path", &p.to_string_lossy());
+            set_field(&mut doc, "conf-path", &p.to_string_lossy())?;
         }
         _ => {
             doc.unset("conf-path");
         }
     }
 
-    let cleaned_recent: Vec<&str> = prefs
-        .recent_dirs
+    write_recent_dirs(&mut doc, &prefs.recent_dirs)?;
+    atomic_write(path, doc.render().as_bytes())
+}
+
+fn write_recent_dirs(doc: &mut ConfDocument, recent_dirs: &[String]) -> io::Result<()> {
+    let cleaned: Vec<&str> = recent_dirs
         .iter()
-        .map(|s| s.trim())
+        .map(String::as_str)
+        .map(str::trim)
         .filter(|s| !s.is_empty() && !s.contains('|') && !s.chars().any(char::is_control))
         .take(MAX_RECENT_DIRS)
         .collect();
-    if cleaned_recent.is_empty() {
+    if cleaned.is_empty() {
         doc.unset("recent-dirs");
+        Ok(())
     } else {
-        let _ = doc.set("recent-dirs", &cleaned_recent.join("|"));
+        set_field(doc, "recent-dirs", &cleaned.join("|"))
     }
+}
 
-    atomic_write(path, doc.render().as_bytes())
+fn set_field(doc: &mut ConfDocument, key: &str, value: &str) -> io::Result<()> {
+    doc.set(key, value).map(|_| ()).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid ui.ini value for {key}: {err}"),
+        )
+    })
+}
+
+fn bool_str(v: bool) -> &'static str {
+    if v { "true" } else { "false" }
+}
+
+fn get_bool(doc: &ConfDocument, key: &str, default: bool) -> bool {
+    doc.get(key).and_then(parse_bool).unwrap_or(default)
+}
+
+fn get_clamped_u32(doc: &ConfDocument, key: &str, min: u32, max: u32) -> Option<u32> {
+    doc.get(key)
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(|v| v.clamp(min, max))
+}
+
+fn dirs_equal(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        a.eq_ignore_ascii_case(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
 }
 
 fn parse_recent_dirs(raw: Option<&str>) -> Vec<String> {
@@ -406,21 +433,15 @@ fn parse_recent_dirs(raw: Option<&str>) -> Vec<String> {
         if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
             continue;
         }
-        let already = dirs.iter().any(|existing: &String| {
-            #[cfg(windows)]
-            {
-                existing.eq_ignore_ascii_case(trimmed)
-            }
-            #[cfg(not(windows))]
-            {
-                existing == trimmed
-            }
-        });
-        if !already {
-            dirs.push(trimmed.to_string());
-            if dirs.len() >= MAX_RECENT_DIRS {
-                break;
-            }
+        if dirs
+            .iter()
+            .any(|existing: &String| dirs_equal(existing, trimmed))
+        {
+            continue;
+        }
+        dirs.push(trimmed.to_string());
+        if dirs.len() >= MAX_RECENT_DIRS {
+            break;
         }
     }
     dirs
@@ -473,20 +494,24 @@ mod tests {
         assert_eq!(load_prefs(&path), prefs);
 
         let raw = fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("# keep this note"));
-        assert!(raw.contains("theme=dark"));
-        assert!(raw.contains("language=en"));
-        assert!(raw.contains("close-to-tray=false"));
-        assert!(raw.contains("notify-on-complete=false"));
-        assert!(raw.contains("clipboard-prefill=false"));
-        assert!(raw.contains("watch-clipboard=true"));
-        assert!(raw.contains("default-delete-files=true"));
-        assert!(raw.contains("after-all-done=sleep"));
-        assert!(raw.contains("auto-update=auto"));
-        assert!(raw.contains("window-width=1280"));
-        assert!(raw.contains("window-height=800"));
-        assert!(raw.contains(r"conf-path=D:\custom\aria2.conf"));
-        assert!(raw.contains(r"recent-dirs=D:\Downloads|E:\Videos"));
+        for expected in [
+            "# keep this note",
+            "theme=dark",
+            "language=en",
+            "close-to-tray=false",
+            "notify-on-complete=false",
+            "clipboard-prefill=false",
+            "watch-clipboard=true",
+            "default-delete-files=true",
+            "after-all-done=sleep",
+            "auto-update=auto",
+            "window-width=1280",
+            "window-height=800",
+            r"conf-path=D:\custom\aria2.conf",
+            r"recent-dirs=D:\Downloads|E:\Videos",
+        ] {
+            assert!(raw.contains(expected), "missing {expected} in ui.ini");
+        }
 
         // Clearing conf_path comments it out and restores None.
         let mut cleared = prefs;
@@ -495,7 +520,18 @@ mod tests {
         save_prefs(&path, &cleared).unwrap();
         let reloaded = load_prefs(&path);
         assert_eq!(reloaded.conf_path, None);
-        assert!(reloaded.recent_dirs.is_empty());
+        assert_eq!(reloaded.recent_dirs, Vec::<String>::new());
+    }
+
+    #[test]
+    fn save_prefs_rejects_control_chars_in_conf_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui.ini");
+        let bad = UiPrefs {
+            conf_path: Some(PathBuf::from("D:\\bad\npath\\aria2.conf")),
+            ..UiPrefs::default()
+        };
+        assert!(save_prefs(&path, &bad).is_err());
     }
 
     #[test]

@@ -4,6 +4,7 @@ import { FluxButton, FluxIconButton, ButtonVariant } from "controls.slint";
 component CompactSearchField inherits Rectangle {
     in-out property <string> text: "";
     in property <int> focus-seq: 0;
+    in property <bool> compact: false;
     callback edited(string);
 
     changed focus-seq => {
@@ -12,7 +13,7 @@ component CompactSearchField inherits Rectangle {
         }
     }
 
-    width: 184px;
+    width: compact ? 136px : 184px;
     height: 28px;
     border-radius: Theme.radius-sm;
     border-width: 1px;
@@ -69,6 +70,7 @@ component CompactSearchField inherits Rectangle {
                 width: 20px;
                 height: 20px;
                 icon: @image-url("../icons/close.svg");
+                tooltip: @tr("Clear search");
                 clicked => {
                     root.text = "";
                     root.edited("");
@@ -84,8 +86,10 @@ export component Toolbar inherits Rectangle {
     in property <bool> has-completed: false;
     in property <int> failed-count: 0;
     in property <bool> backend-connected: false;
-    in-out property <string> search-query: "";
-    callback search-changed(string);
+    in-out property <string> download-search-query: "";
+    in-out property <string> completed-search-query: "";
+    callback download-search-changed(string);
+    callback completed-search-changed(string);
     callback new-task();
     callback resume-all();
     callback pause-all();
@@ -93,6 +97,7 @@ export component Toolbar inherits Rectangle {
     callback clear-failed();
     callback request-clear-completed();
 
+    in property <bool> narrow: false;
     property <int> search-focus-seq: 0;
 
     public function focus-search() {
@@ -111,6 +116,10 @@ export component Toolbar inherits Rectangle {
     }
 
     HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
         padding-left: Theme.sp-5;
         padding-right: Theme.sp-5;
         spacing: Theme.sp-2;
@@ -126,12 +135,23 @@ export component Toolbar inherits Rectangle {
             vertical-alignment: center;
         }
 
-        if current-page == NavPage.downloads || current-page == NavPage.completed: VerticalLayout {
+        if current-page == NavPage.downloads: VerticalLayout {
             alignment: center;
             CompactSearchField {
-                text <=> root.search-query;
+                text <=> root.download-search-query;
                 focus-seq: root.search-focus-seq;
-                edited(q) => { root.search-changed(q); }
+                compact: root.narrow;
+                edited(q) => { root.download-search-changed(q); }
+            }
+        }
+
+        if current-page == NavPage.completed: VerticalLayout {
+            alignment: center;
+            CompactSearchField {
+                text <=> root.completed-search-query;
+                focus-seq: root.search-focus-seq;
+                compact: root.narrow;
+                edited(q) => { root.completed-search-changed(q); }
             }
         }
 
@@ -139,10 +159,10 @@ export component Toolbar inherits Rectangle {
             spacing: Theme.sp-2;
             alignment: end;
 
-            // U6: Contextual failed-task batch controls
+            // U6: Contextual failed-task batch controls (compact icon-only when toolbar is narrow)
             if failed-count > 0: VerticalLayout {
                 alignment: center;
-                FluxButton {
+                if !root.narrow: FluxButton {
                     text: @tr("Retry Failed");
                     icon: @image-url("../icons/refresh.svg");
                     has-icon: true;
@@ -151,11 +171,17 @@ export component Toolbar inherits Rectangle {
                     enabled: backend-connected;
                     clicked => { root.retry-all-failed(); }
                 }
+                if root.narrow: FluxIconButton {
+                    icon: @image-url("../icons/refresh.svg");
+                    tooltip: @tr("Retry Failed");
+                    enabled: backend-connected;
+                    clicked => { root.retry-all-failed(); }
+                }
             }
 
             if failed-count > 0: VerticalLayout {
                 alignment: center;
-                FluxButton {
+                if !root.narrow: FluxButton {
                     text: @tr("Clear Failed");
                     icon: @image-url("../icons/trash.svg");
                     has-icon: true;
@@ -164,11 +190,18 @@ export component Toolbar inherits Rectangle {
                     enabled: backend-connected;
                     clicked => { root.clear-failed(); }
                 }
+                if root.narrow: FluxIconButton {
+                    icon: @image-url("../icons/trash.svg");
+                    tooltip: @tr("Clear Failed");
+                    danger: true;
+                    enabled: backend-connected;
+                    clicked => { root.clear-failed(); }
+                }
             }
 
             VerticalLayout {
                 alignment: center;
-                FluxButton {
+                if !root.narrow: FluxButton {
                     text: @tr("Resume All");
                     icon: @image-url("../icons/play.svg");
                     has-icon: true;
@@ -177,16 +210,28 @@ export component Toolbar inherits Rectangle {
                     enabled: backend-connected && has-downloads;
                     clicked => { root.resume-all(); }
                 }
+                if root.narrow: FluxIconButton {
+                    icon: @image-url("../icons/play.svg");
+                    tooltip: @tr("Resume All");
+                    enabled: backend-connected && has-downloads;
+                    clicked => { root.resume-all(); }
+                }
             }
 
             VerticalLayout {
                 alignment: center;
-                FluxButton {
+                if !root.narrow: FluxButton {
                     text: @tr("Pause All");
                     icon: @image-url("../icons/pause.svg");
                     has-icon: true;
                     variant: ButtonVariant.secondary;
                     compact: true;
+                    enabled: backend-connected && has-downloads;
+                    clicked => { root.pause-all(); }
+                }
+                if root.narrow: FluxIconButton {
+                    icon: @image-url("../icons/pause.svg");
+                    tooltip: @tr("Pause All");
                     enabled: backend-connected && has-downloads;
                     clicked => { root.pause-all(); }
                 }

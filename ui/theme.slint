@@ -72,6 +72,7 @@ export enum NoticeKind {
     file-selection-empty,
     file-not-found,
     speed-limit-changed,
+    upload-speed-limit-changed,
     browser-rpc-configured,
     trackers-updating,
     trackers-updated,
@@ -148,6 +149,69 @@ export struct SettingSearchHit {
     section-index: int,
 }
 
+export struct DownloadSettingsData {
+    dir: string,
+    max-concurrent: int,
+    max-conn-per-server: int,
+    split: int,
+    continue-dl: bool,
+    auto-rename: bool,
+    allow-overwrite: bool,
+    file-alloc-index: int,
+    disk-cache: string,
+    check-integrity: bool,
+}
+
+export struct SpeedSettingsData {
+    down-limit: string,
+    up-limit: string,
+    task-down-limit: string,
+    task-up-limit: string,
+    lowest-speed: string,
+}
+
+export struct NetworkSettingsData {
+    proxy: string,
+    no-proxy: string,
+    user-agent: string,
+    timeout: int,
+    max-tries: int,
+    retry-wait: int,
+}
+
+export struct BitTorrentSettingsData {
+    seed-ratio: string,
+    seed-time: int,
+    enable-dht: bool,
+    enable-pex: bool,
+    enable-lpd: bool,
+    max-peers: int,
+    listen-port: string,
+    save-metadata: bool,
+    force-encryption: bool,
+    tracker: string,
+}
+
+export struct RpcSettingsData {
+    port: string,
+    secret: string,
+    allow-origin: bool,
+    listen-all: bool,
+}
+
+export struct AppPrefsData {
+    theme-index: int,
+    lang-index: int,
+    close-to-tray: bool,
+    autostart: bool,
+    notify-complete: bool,
+    clipboard-prefill: bool,
+    watch-clipboard: bool,
+    default-delete-files: bool,
+    after-all-done: int,
+    update-mode: int,
+}
+
 export struct TaskRowData {
     gid: string,
     name: string,
@@ -164,6 +228,7 @@ export struct TaskRowData {
     error-code: string,
     error-message: string,
     primary-uri: string,
+    selected: bool,
 }
 
 export global Theme {
@@ -229,6 +294,9 @@ export global Theme {
     out property <length> fs-md: 13px;
     out property <length> fs-lg: 15px;
     out property <length> fs-xl: 20px;
+
+    // Layout dimensions
+    out property <length> sidebar-width: 204px;
 
     // Motion
     out property <duration> anim: 120ms;

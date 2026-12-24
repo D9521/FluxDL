@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 ///
 /// If the matched executable has a sibling `<name>.shim` file (scoop shim), resolves the
 /// underlying target executable path directly to avoid spawning an extra wrapper process.
+#[must_use]
 pub fn find_aria2c(exe_dir: &Path, path_env: Option<&OsStr>) -> Option<PathBuf> {
     let bin_name = if cfg!(windows) {
         "aria2c.exe"
@@ -23,6 +24,9 @@ pub fn find_aria2c(exe_dir: &Path, path_env: Option<&OsStr>) -> Option<PathBuf> 
 
     let path_env = path_env?;
     for dir in env::split_paths(path_env) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
         let candidate = dir.join(bin_name);
         if candidate.is_file() {
             return Some(resolve_scoop_shim(&candidate));
@@ -48,6 +52,7 @@ fn resolve_scoop_shim(candidate: &Path) -> PathBuf {
 }
 
 fn parse_shim_target(contents: &str, shim_dir: Option<&Path>) -> Option<PathBuf> {
+    let contents = contents.strip_prefix('\u{FEFF}').unwrap_or(contents);
     for raw_line in contents.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -56,7 +61,7 @@ fn parse_shim_target(contents: &str, shim_dir: Option<&Path>) -> Option<PathBuf>
         let Some((key, val)) = line.split_once('=') else {
             continue;
         };
-        if key.trim() != "path" {
+        if !key.trim().eq_ignore_ascii_case("path") {
             continue;
         }
         let trimmed = val.trim();
@@ -133,5 +138,14 @@ mod tests {
         let path_env = env::join_paths([&empty]).unwrap();
         assert_eq!(find_aria2c(&empty, Some(&path_env)), None);
         assert_eq!(find_aria2c(&empty, None), None);
+    }
+
+    #[test]
+    fn parse_shim_target_handles_utf8_bom_and_case_insensitive_key() {
+        let content = "\u{FEFF}PATH = \"C:\\scoop\\apps\\aria2\\aria2c.exe\"\n";
+        assert_eq!(
+            parse_shim_target(content, None),
+            Some(PathBuf::from(r"C:\scoop\apps\aria2\aria2c.exe"))
+        );
     }
 }

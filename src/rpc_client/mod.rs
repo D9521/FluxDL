@@ -26,9 +26,9 @@ pub enum RpcError {
 impl fmt::Display for RpcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RpcError::Transport(err) => write!(f, "RPC transport failure: {err}"),
-            RpcError::Rpc { code, message } => write!(f, "aria2 RPC error {code}: {message}"),
-            RpcError::Decode(msg) => write!(f, "RPC decode error: {msg}"),
+            Self::Transport(err) => write!(f, "RPC transport failure: {err}"),
+            Self::Rpc { code, message } => write!(f, "aria2 RPC error {code}: {message}"),
+            Self::Decode(msg) => write!(f, "RPC decode error: {msg}"),
         }
     }
 }
@@ -36,7 +36,7 @@ impl fmt::Display for RpcError {
 impl std::error::Error for RpcError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            RpcError::Transport(err) => Some(err),
+            Self::Transport(err) => Some(err),
             _ => None,
         }
     }
@@ -57,11 +57,13 @@ struct JsonRpcFault {
 
 impl Aria2Rpc {
     /// Creates an RPC client targeting `127.0.0.1:<port>` with the default 10-second timeout.
+    #[must_use]
     pub fn new(port: u16, secret: Option<String>) -> Self {
         Self::with_timeout(port, secret, DEFAULT_RPC_TIMEOUT)
     }
 
     /// Creates an RPC client with an explicit request timeout.
+    #[must_use]
     pub fn with_timeout(port: u16, secret: Option<String>, timeout: Duration) -> Self {
         Self {
             transport: HttpTransport::new(port, timeout),
@@ -71,17 +73,28 @@ impl Aria2Rpc {
     }
 
     /// Invokes a single aria2 JSON-RPC method, automatically prepending `"token:<secret>"` if configured.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RpcError`] on transport failures, aria2 JSON-RPC faults, or response decode errors.
     pub async fn call<T: DeserializeOwned>(
         &mut self,
         method: &str,
         mut params: Vec<Value>,
     ) -> Result<T, RpcError> {
         self.inject_token(&mut params);
-        let result_val = self.send_raw(method, Value::Array(params)).await?;
+        let result_val = self
+            .send_raw(method, Value::Array(params), is_idempotent_rpc(method))
+            .await?;
         serde_json::from_value(result_val).map_err(|err| RpcError::Decode(err.to_string()))
     }
 
     /// Invokes `system.multicall`, injecting `"token:<secret>"` into every sub-call's `params`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RpcError`] if the outer multicall fails or the returned result array length
+    /// does not match `calls.len()`.
     pub async fn multicall(
         &mut self,
         calls: Vec<(&str, Vec<Value>)>,
@@ -90,7 +103,9 @@ impl Aria2Rpc {
             return Ok(Vec::new());
         }
 
-        let mut packed = Vec::with_capacity(calls.len());
+        let all_idempotent = calls.iter().all(|(m, _)| is_idempotent_rpc(m));
+        let expected = calls.len();
+        let mut packed = Vec::with_capacity(expected);
         for (method, mut params) in calls {
             self.inject_token(&mut params);
             packed.push(json!({
@@ -101,23 +116,27 @@ impl Aria2Rpc {
 
         // `system.multicall` takes the token per inner call, never in the outer params array.
         let result_val = self
-            .send_raw("system.multicall", Value::Array(vec![Value::Array(packed)]))
+            .send_raw(
+                "system.multicall",
+                Value::Array(vec![Value::Array(packed)]),
+                all_idempotent,
+            )
             .await?;
 
-        let items = match result_val {
-            Value::Array(items) => items,
-            other => {
-                return Err(RpcError::Decode(format!(
-                    "expected array from system.multicall, got {other}"
-                )));
-            }
+        let Value::Array(items) = result_val else {
+            return Err(RpcError::Decode(format!(
+                "expected array from system.multicall, got {result_val}"
+            )));
         };
 
-        let mut parsed = Vec::with_capacity(items.len());
-        for item in items {
-            parsed.push(parse_multicall_item(item));
+        if items.len() != expected {
+            return Err(RpcError::Decode(format!(
+                "expected {expected} multicall results, got {}",
+                items.len()
+            )));
         }
-        Ok(parsed)
+
+        Ok(items.into_iter().map(parse_multicall_item).collect())
     }
 
     fn inject_token(&self, params: &mut Vec<Value>) {
@@ -126,7 +145,12 @@ impl Aria2Rpc {
         }
     }
 
-    async fn send_raw(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
+    async fn send_raw(
+        &mut self,
+        method: &str,
+        params: Value,
+        idempotent: bool,
+    ) -> Result<Value, RpcError> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
 
@@ -141,7 +165,7 @@ impl Aria2Rpc {
 
         let (status, resp_bytes) = self
             .transport
-            .post_json("/jsonrpc", &req_bytes)
+            .post_json_with_retry("/jsonrpc", &req_bytes, idempotent)
             .await
             .map_err(RpcError::Transport)?;
 
@@ -155,9 +179,18 @@ impl Aria2Rpc {
             )));
         };
 
+        let resp_id = obj.get("id");
+        let id_matches = resp_id.is_some_and(|v| v == &json!(id));
+        let id_null_or_missing = resp_id.is_none_or(Value::is_null);
+
         if let Some(err_val) = obj.remove("error")
             && !err_val.is_null()
         {
+            if !id_matches && !id_null_or_missing {
+                return Err(RpcError::Decode(format!(
+                    "JSON-RPC error response id mismatch: expected {id}"
+                )));
+            }
             let fault: JsonRpcFault = serde_json::from_value(err_val)
                 .map_err(|err| RpcError::Decode(format!("invalid JSON-RPC error object: {err}")))?;
             return Err(RpcError::Rpc {
@@ -166,19 +199,49 @@ impl Aria2Rpc {
             });
         }
 
-        if let Some(result_val) = obj.remove("result") {
-            return Ok(result_val);
+        if !(200..300).contains(&status) {
+            return Err(RpcError::Decode(format!(
+                "HTTP {status} response without JSON-RPC error payload"
+            )));
         }
 
-        Err(RpcError::Decode(format!(
-            "HTTP {status} JSON-RPC response missing both result and error"
-        )))
+        if !id_matches {
+            return Err(RpcError::Decode(format!(
+                "JSON-RPC response id mismatch: expected {id}"
+            )));
+        }
+
+        obj.remove("result").ok_or_else(|| {
+            RpcError::Decode(format!(
+                "HTTP {status} JSON-RPC response missing both result and error"
+            ))
+        })
     }
+}
+
+fn is_idempotent_rpc(method: &str) -> bool {
+    matches!(
+        method,
+        "aria2.getVersion"
+            | "aria2.getGlobalStat"
+            | "aria2.getGlobalOption"
+            | "aria2.getOption"
+            | "aria2.getFiles"
+            | "aria2.getPeers"
+            | "aria2.getServers"
+            | "aria2.getUris"
+            | "aria2.tellStatus"
+            | "aria2.tellActive"
+            | "aria2.tellWaiting"
+            | "aria2.tellStopped"
+    )
 }
 
 fn parse_multicall_item(item: Value) -> Result<Value, RpcError> {
     match item {
-        Value::Array(mut arr) if arr.len() == 1 => Ok(arr.remove(0)),
+        Value::Array(mut arr) if arr.len() == 1 => arr
+            .pop()
+            .ok_or_else(|| RpcError::Decode("multicall result array unexpectedly empty".into())),
         Value::Array(arr) => Err(RpcError::Decode(format!(
             "multicall result array had length {} instead of 1",
             arr.len()
@@ -319,6 +382,20 @@ mod tests {
         assert_eq!(connections.load(Ordering::SeqCst), 2);
     }
 
+    async fn write_http_response(
+        reader: &mut BufReader<tokio::net::TcpStream>,
+        status: &str,
+        connection: &str,
+        body: &[u8],
+    ) {
+        let hdr = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n",
+            body.len()
+        );
+        reader.get_mut().write_all(hdr.as_bytes()).await.unwrap();
+        reader.get_mut().write_all(body).await.unwrap();
+    }
+
     #[tokio::test]
     async fn multicall_token_placement_mixed_faults_and_http_error_mapping() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -328,12 +405,10 @@ mod tests {
             let (sock, _) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(sock);
 
-            // Request 1: multicall with secret in subcalls only, returning mixed result & fault.
             let req1 = read_http_request(&mut reader).await.unwrap();
             let v1: Value = serde_json::from_slice(&req1.body).unwrap();
             assert_eq!(v1["method"], "system.multicall");
-            assert!(v1["params"].as_array().unwrap().len() == 1);
-            assert!(v1["params"][0].is_array());
+            assert_eq!(v1["params"].as_array().unwrap().len(), 1);
             assert_eq!(v1["params"][0][0]["methodName"], "aria2.getVersion");
             assert_eq!(v1["params"][0][0]["params"][0], "token:tok");
             assert_eq!(v1["params"][0][1]["methodName"], "aria2.tellStatus");
@@ -349,14 +424,8 @@ mod tests {
                 ]
             }))
             .unwrap();
-            let hdr1 = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
-                body1.len()
-            );
-            reader.get_mut().write_all(hdr1.as_bytes()).await.unwrap();
-            reader.get_mut().write_all(&body1).await.unwrap();
+            write_http_response(&mut reader, "200 OK", "keep-alive", &body1).await;
 
-            // Request 2: HTTP 400 with JSON-RPC error payload.
             let req2 = read_http_request(&mut reader).await.unwrap();
             let v2: Value = serde_json::from_slice(&req2.body).unwrap();
             let body2 = serde_json::to_vec(&json!({
@@ -365,12 +434,7 @@ mod tests {
                 "error": {"code": 1, "message": "Unauthorized"}
             }))
             .unwrap();
-            let hdr2 = format!(
-                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body2.len()
-            );
-            reader.get_mut().write_all(hdr2.as_bytes()).await.unwrap();
-            reader.get_mut().write_all(&body2).await.unwrap();
+            write_http_response(&mut reader, "400 Bad Request", "close", &body2).await;
         });
 
         let mut rpc = Aria2Rpc::new(port, Some("tok".into()));
@@ -384,22 +448,48 @@ mod tests {
 
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].as_ref().unwrap()["version"], "1.37.0");
-        match results[1].as_ref().unwrap_err() {
-            RpcError::Rpc { code, message } => {
-                assert_eq!(*code, 1);
-                assert_eq!(message, "GID missing is not found");
-            }
-            other => panic!("expected RpcError::Rpc, got {other:?}"),
-        }
+        assert!(matches!(
+            results[1].as_ref().unwrap_err(),
+            RpcError::Rpc { code: 1, message } if message == "GID missing is not found"
+        ));
+        assert!(matches!(
+            rpc.get_version().await.unwrap_err(),
+            RpcError::Rpc { code: 1, message } if message == "Unauthorized"
+        ));
+    }
 
-        let err = rpc.get_version().await.unwrap_err();
-        match err {
-            RpcError::Rpc { code, message } => {
-                assert_eq!(code, 1);
-                assert_eq!(message, "Unauthorized");
-            }
-            other => panic!("expected RpcError::Rpc on HTTP 400, got {other:?}"),
-        }
+    #[tokio::test]
+    async fn rejects_response_id_mismatch_and_invalid_request_path() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(sock);
+            let _req = read_http_request(&mut reader).await.unwrap();
+            let body = serde_json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "id": 999,
+                "result": "OK"
+            }))
+            .unwrap();
+            write_http_response(&mut reader, "200 OK", "close", &body).await;
+        });
+
+        let mut rpc = Aria2Rpc::new(port, None);
+        assert!(matches!(
+            rpc.pause_all().await.unwrap_err(),
+            RpcError::Decode(_)
+        ));
+
+        let mut transport = HttpTransport::new(port, Duration::from_secs(2));
+        assert!(matches!(
+            transport
+                .post_json("/jsonrpc\r\nX-Injected: 1", b"{}")
+                .await
+                .unwrap_err(),
+            TransportError::InvalidHttp(_)
+        ));
     }
 
     #[tokio::test]
@@ -438,5 +528,52 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(body, b"{}");
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn non_idempotent_add_uri_does_not_replay_on_keep_alive_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let add_uri_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&add_uri_hits);
+
+        let server = tokio::spawn(async move {
+            // Connection 1: serve `getVersion` with keep-alive, then read `addUri` and drop without replying.
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(sock);
+            let req1 = read_http_request(&mut reader).await.unwrap();
+            let id1 = serde_json::from_slice::<Value>(&req1.body).unwrap()["id"].clone();
+            let body1 = serde_json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "id": id1,
+                "result": { "version": "1.37.0" }
+            }))
+            .unwrap();
+            write_http_response(&mut reader, "200 OK", "keep-alive", &body1).await;
+
+            // Read the `addUri` POST, count it, and close connection before sending a response.
+            let _req2 = read_http_request(&mut reader).await.unwrap();
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            drop(reader);
+
+            // If client wrongly replayed `addUri`, it would open a second connection.
+            if let Ok(Ok((sock2, _))) =
+                tokio::time::timeout(Duration::from_millis(120), listener.accept()).await
+            {
+                let mut r2 = BufReader::new(sock2);
+                let _ = read_http_request(&mut r2).await;
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        let mut rpc = Aria2Rpc::new(port, None);
+        assert_eq!(rpc.get_version().await.unwrap().version, "1.37.0");
+        assert!(
+            rpc.add_uri(vec!["https://example.com/a.bin".into()], None)
+                .await
+                .is_err()
+        );
+        server.await.unwrap();
+        assert_eq!(add_uri_hits.load(Ordering::SeqCst), 1);
     }
 }

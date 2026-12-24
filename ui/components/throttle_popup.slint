@@ -1,0 +1,247 @@
+import { Theme } from "../theme.slint";
+import { FluxButton, FluxSegmented, FluxTextField, ButtonVariant } from "controls.slint";
+
+component ThrottlePresetRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 5px;
+    background: active ? Theme.accent-soft
+        : (touch.has-hover ? Theme.surface-hover : transparent);
+    animate background { duration: Theme.anim; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: label;
+            color: active ? Theme.accent : Theme.text;
+            font-size: Theme.fs-xs;
+            font-weight: active ? 600 : 400;
+            vertical-alignment: center;
+        }
+
+        if active: Text {
+            text: "✓";
+            color: Theme.accent;
+            font-size: Theme.fs-xs;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ThrottlePopup inherits Rectangle {
+    in-out property <bool> open: false;
+    in-out property <bool> is-upload: false;
+    in property <string> down-limit: "0";
+    in property <string> up-limit: "0";
+
+    pure callback validate-speed(string) -> bool;
+    callback select-limit(bool, string);
+
+    property <string> active-limit: root.is-upload ? root.up-limit : root.down-limit;
+    property <string> custom-limit: "";
+    property <bool> custom-invalid: false;
+
+    function submit-custom(raw: string) {
+        if raw == "" {
+            return;
+        }
+        if root.validate-speed(raw) {
+            root.custom-invalid = false;
+            root.custom-limit = "";
+            root.open = false;
+            root.select-limit(root.is-upload, raw);
+        } else {
+            root.custom-invalid = true;
+        }
+    }
+
+    background: transparent;
+
+    TouchArea {
+        clicked => { root.open = false; }
+    }
+
+    Rectangle {
+        x: Theme.sidebar-width;
+        y: parent.height - self.height - 34px;
+        width: 236px;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.surface;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 4px;
+
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 4px;
+                padding-bottom: 2px;
+
+                Text {
+                    text: @tr("Quick Speed Limit");
+                    color: Theme.text-3;
+                    font-size: 10px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+
+            FluxSegmented {
+                height: 26px;
+                font-size: Theme.fs-xs;
+                accessible-label: @tr("Quick Speed Limit");
+                options: [@tr("Download Limit"), @tr("Upload Limit")];
+                current: root.is-upload ? 1 : 0;
+                selected(idx) => {
+                    root.is-upload = idx == 1;
+                    root.custom-limit = "";
+                    root.custom-invalid = false;
+                }
+            }
+
+            ThrottlePresetRow {
+                label: @tr("Unlimited (0)");
+                active: root.active-limit == "0" || root.active-limit == "";
+                clicked => {
+                    root.open = false;
+                    root.select-limit(root.is-upload, "0");
+                }
+            }
+
+            if !root.is-upload: VerticalLayout {
+                spacing: 2px;
+
+                ThrottlePresetRow {
+                    label: "500 KB/s (500K)";
+                    active: root.down-limit == "500K" || root.down-limit == "500k";
+                    clicked => {
+                        root.open = false;
+                        root.select-limit(false, "500K");
+                    }
+                }
+                ThrottlePresetRow {
+                    label: "2 MB/s (2M)";
+                    active: root.down-limit == "2M" || root.down-limit == "2m";
+                    clicked => {
+                        root.open = false;
+                        root.select-limit(false, "2M");
+                    }
+                }
+                ThrottlePresetRow {
+                    label: "5 MB/s (5M)";
+                    active: root.down-limit == "5M" || root.down-limit == "5m";
+                    clicked => {
+                        root.open = false;
+                        root.select-limit(false, "5M");
+                    }
+                }
+                ThrottlePresetRow {
+                    label: "10 MB/s (10M)";
+                    active: root.down-limit == "10M" || root.down-limit == "10m";
+                    clicked => {
+                        root.open = false;
+                        root.select-limit(false, "10M");
+                    }
+                }
+            }
+
+            if root.is-upload: VerticalLayout {
+                spacing: 2px;
+
+                ThrottlePresetRow {
+                    label: "100 KB/s (100K)";
+                    active: root.up-limit == "100K" || root.up-limit == "100k";
+                    clicked => {
+                        root.open = false;
+                        root.select-limit(true, "100K");
+                    }
+                }
+                ThrottlePresetRow {
+                    label: "500 KB/s (500K)";
+                    active: root.up-limit == "500K" || root.up-limit == "500k";
+                    clicked => {
+                        root.open = false;
+                        root.select-limit(true, "500K");
+                    }
+                }
+                ThrottlePresetRow {
+                    label: "1 MB/s (1M)";
+                    active: root.up-limit == "1M" || root.up-limit == "1m";
+                    clicked => {
+                        root.open = false;
+                        root.select-limit(true, "1M");
+                    }
+                }
+                ThrottlePresetRow {
+                    label: "2 MB/s (2M)";
+                    active: root.up-limit == "2M" || root.up-limit == "2m";
+                    clicked => {
+                        root.open = false;
+                        root.select-limit(true, "2M");
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border;
+            }
+
+            VerticalLayout {
+                padding-top: 4px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+
+                    FluxTextField {
+                        horizontal-stretch: 1;
+                        height: 28px;
+                        text <=> root.custom-limit;
+                        placeholder: @tr("Custom (e.g. 1.5M)");
+                        invalid: root.custom-invalid;
+                        edited(v) => {
+                            root.custom-invalid = v != "" && !root.validate-speed(v);
+                        }
+                        accepted(v) => { root.submit-custom(v); }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        FluxButton {
+                            text: @tr("Apply");
+                            variant: ButtonVariant.primary;
+                            compact: true;
+                            enabled: root.custom-limit != "" && !root.custom-invalid;
+                            clicked => { root.submit-custom(root.custom-limit); }
+                        }
+                    }
+                }
+
+                if root.custom-invalid: Text {
+                    text: @tr("Invalid format. Use 0 or a number with K/M (e.g. 500K, 2M).");
+                    color: Theme.danger;
+                    font-size: 10px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

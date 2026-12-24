@@ -12,12 +12,6 @@ msgstr "{0} · {1}"
 msgid "{0} · {1} · ETA {2}"
 msgstr "{0} · {1} · 剩餘 {2}"
 
-msgid "{0} · Error"
-msgstr "{0} · 錯誤"
-
-msgid "{0} · Error ({1})"
-msgstr "{0} · 錯誤 ({1})"
-
 msgid "{0} · Paused"
 msgstr "{0} · 已暫停"
 
@@ -56,9 +50,6 @@ msgstr "0 = 不限速（例如 200K、1M）"
 
 msgid "0 = unlimited (e.g. 500K, 2M)"
 msgstr "0 = 不限速（例如 500K、2M）"
-
-msgid "Add an HTTP/HTTPS URL, Magnet link, or .torrent file to begin."
-msgstr "新增 HTTP/HTTPS 網址、Magnet 磁力連結或 .torrent 檔案即可開始下載。"
 
 msgid "ADVANCED CONFIGURATION"
 msgstr "進階配置"
@@ -175,10 +166,10 @@ msgid "Finished downloads will appear here."
 msgstr "下載完成的項目將顯示在這裡。"
 
 msgid "Global download limit"
-msgstr "全局下載限速"
+msgstr "全域下載限速"
 
 msgid "Global upload limit"
-msgstr "全局上傳限速"
+msgstr "全域上傳限速"
 
 msgid "HTTP/HTTPS URLs or Magnet links (one per line)"
 msgstr "HTTP/HTTPS 網址或 Magnet 磁力連結（每行一個）"
@@ -213,9 +204,6 @@ msgstr "最大同時下載任務數"
 msgid "Max parallel connections to a single server (1–16)"
 msgstr "對單一伺服器的最大並行連線數（1–16）"
 
-msgid "NETWORK & BITTORRENT"
-msgstr "網路與 BitTorrent"
-
 msgid "New Download Task"
 msgstr "新建下載任務"
 
@@ -233,9 +221,6 @@ msgstr "單一任務分割下載的分片數量（1–64）"
 
 msgid "Number of tasks downloading at the same time (1–64)"
 msgstr "同時進行下載的任務數量上限（1–64）"
-
-msgid "Only essential options are shown here. For advanced parameters, edit aria2.conf directly — changes sync automatically."
-msgstr "此處僅提供常用核心選項。如需微調進階參數，請直接編輯 aria2.conf，修改會自動雙向同步。"
 
 msgid "Open aria2.conf"
 msgstr "開啟 aria2.conf 進階配置"
@@ -274,7 +259,7 @@ msgid "Segments per task"
 msgstr "單任務分片數"
 
 msgid "Settings"
-msgstr "設置"
+msgstr "設定"
 
 msgid "SPEED LIMITS"
 msgstr "速度限制"
@@ -486,9 +471,6 @@ msgstr "無法建立或寫入檔案"
 msgid "Could not open existing file"
 msgstr "無法開啟現有檔案"
 
-msgid "Download Error Details"
-msgstr "下載錯誤詳情"
-
 msgid "Download Settings"
 msgstr "下載設定"
 
@@ -497,9 +479,6 @@ msgstr "下載速度過慢，已中止"
 
 msgid "Error details"
 msgstr "檢視錯誤詳情"
-
-msgid "Error message"
-msgstr "錯誤訊息"
 
 msgid "FTP command failed"
 msgstr "FTP 指令執行失敗"
@@ -518,9 +497,6 @@ msgstr "種子檔案格式無效（Bencode 解析失敗）"
 
 msgid "Invalid or unsupported option"
 msgstr "無效或不支援的選項"
-
-msgid "Network & BT"
-msgstr "網路與 BT"
 
 msgid "No additional error message was reported by aria2."
 msgstr "aria2 未回報其他詳細錯誤訊息。"
@@ -889,7 +865,7 @@ msgid "Progress"
 msgstr "進度"
 
 msgid "Quick Speed Limit"
-msgstr "快捷下載限速"
+msgstr "快捷限速"
 
 msgid "RESULTS"
 msgstr "搜尋結果"
@@ -938,9 +914,6 @@ msgstr "任務詳情"
 
 msgid "Task proxy"
 msgstr "單任務代理"
-
-msgid "Try a different filter or search keyword."
-msgstr "請嘗試其他狀態篩選或搜尋關鍵字。"
 
 msgid "Unlimited (0)"
 msgstr "不限速 (0)"
@@ -1043,3 +1016,99 @@ msgstr "目前已是最新版本"
 
 msgid "v{0} ready — restart to apply"
 msgstr "v{0} 已就緒，點擊重啟以套用更新"
+
+msgid "{0} selected"
+msgstr "已選取 {0} 項"
+
+msgid "Clear"
+msgstr "清除選取"
+
+msgid "Delete {0} Tasks"
+msgstr "刪除 {0} 個任務"
+
+msgid "Are you sure you want to delete {0} selected tasks?"
+msgstr "確定要刪除已選取的 {0} 個任務嗎？"
+
+msgid "Click \"New Task\" or drag a .torrent file here to start downloading."
+msgstr "點擊「新增任務」或拖放 .torrent 檔案至此處以開始下載。"
+
+msgid "Try a different search keyword or status filter."
+msgstr "請嘗試其他搜尋關鍵字或狀態篩選條件。"
+
+msgid "{0} completed"
+msgstr "已完成 {0} 項"
+
+msgid "\nDir: {0}"
+msgstr "\n目錄：{0}"
+
+msgid "\nURL: {0}"
+msgstr "\n網址：{0}"
+
+msgid "Apply"
+msgstr "套用"
+
+msgid "Apply & Close"
+msgstr "套用並關閉"
+
+msgid "Chrome"
+msgstr "Chrome"
+
+msgid "Clear Filters"
+msgstr "清除篩選"
+
+msgid "Clear search"
+msgstr "清除搜尋"
+
+msgid "Copy"
+msgstr "複製"
+
+msgid "Custom (e.g. 1.5M)"
+msgstr "自訂（如 1.5M）"
+
+msgid "Deselect All"
+msgstr "取消全選"
+
+msgid "Discard"
+msgstr "捨棄"
+
+msgid "Dismiss"
+msgstr "關閉"
+
+msgid "Download Limit"
+msgstr "下載限速"
+
+msgid "GID"
+msgstr "GID"
+
+msgid "InfoHash"
+msgstr "InfoHash"
+
+msgid "Invert"
+msgstr "反選"
+
+msgid "Keep Editing"
+msgstr "繼續編輯"
+
+msgid "Loading live task details…"
+msgstr "正在載入任務即時詳情…"
+
+msgid "Refresh"
+msgstr "重新整理"
+
+msgid "Remove torrent"
+msgstr "移除種子檔案"
+
+msgid "Select All"
+msgstr "全選"
+
+msgid "Unapplied file selection changes will be lost."
+msgstr "尚未套用的選檔變更將會遺失。"
+
+msgid "Upload Limit"
+msgstr "上傳限速"
+
+msgid "Upload speed limit removed"
+msgstr "已取消全域上傳限速"
+
+msgid "Upload speed limited to {0}"
+msgstr "已設定全域上傳限速為 {0}"

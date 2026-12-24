@@ -28,26 +28,26 @@ export component SettingRow inherits Rectangle {
     in property <string> label;
     in property <string> hint: "";
 
-    min-height: 58px;
     background: transparent;
 
     HorizontalLayout {
         padding-left: Theme.sp-4;
         padding-right: Theme.sp-4;
-        padding-top: 12px;
-        padding-bottom: 12px;
+        padding-top: 13px;
+        padding-bottom: 13px;
         spacing: Theme.sp-4;
 
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            spacing: 3px;
+            spacing: 4px;
 
             Text {
                 text: label;
                 color: Theme.text;
                 font-size: Theme.fs-md;
                 font-weight: 500;
+                wrap: word-wrap;
             }
 
             if hint != "": Text {
@@ -62,6 +62,42 @@ export component SettingRow inherits Rectangle {
             alignment: center;
             @children
         }
+    }
+}
+
+export component StackedSettingRow inherits Rectangle {
+    in property <string> label;
+    in property <string> hint: "";
+
+    background: transparent;
+
+    VerticalLayout {
+        padding-left: Theme.sp-4;
+        padding-right: Theme.sp-4;
+        padding-top: 13px;
+        padding-bottom: 14px;
+        spacing: 8px;
+
+        VerticalLayout {
+            spacing: 4px;
+
+            Text {
+                text: label;
+                color: Theme.text;
+                font-size: Theme.fs-md;
+                font-weight: 500;
+                wrap: word-wrap;
+            }
+
+            if hint != "": Text {
+                text: hint;
+                color: Theme.text-2;
+                font-size: Theme.fs-xs;
+                wrap: word-wrap;
+            }
+        }
+
+        @children
     }
 }
 

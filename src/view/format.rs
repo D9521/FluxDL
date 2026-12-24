@@ -1,23 +1,31 @@
 //! Locale-independent byte, speed, and ETA formatting helpers.
 
 /// Formats a byte count using 1024-based binary units with ~3 significant digits.
+#[must_use]
 pub fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     if bytes < 1024 {
         return format!("{bytes} B");
     }
 
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "display formatting keeps at most 3 significant digits"
+    )]
     let mut value = bytes as f64;
     let mut unit_idx = 0usize;
-    while value >= 1024.0 && unit_idx + 1 < UNITS.len() {
+    // Promote at 1023.5 so `{val:.0}` never rounds up to "1024 <unit>".
+    while value >= 1023.5 && unit_idx + 1 < UNITS.len() {
         value /= 1024.0;
         unit_idx += 1;
     }
 
-    format!("{} {}", format_sig3(value), UNITS[unit_idx])
+    let unit = UNITS.get(unit_idx).copied().unwrap_or("TB");
+    format!("{} {unit}", format_sig3(value))
 }
 
 /// Formats a transfer speed in bytes/sec, returning an empty string when `bytes_per_sec == 0`.
+#[must_use]
 pub fn format_speed(bytes_per_sec: u64) -> String {
     if bytes_per_sec == 0 {
         return String::new();
@@ -26,6 +34,7 @@ pub fn format_speed(bytes_per_sec: u64) -> String {
 }
 
 /// Formats a transfer speed in bytes/sec, displaying `"0 B/s"` when idle (for the status bar).
+#[must_use]
 pub fn format_speed_or_zero(bytes_per_sec: u64) -> String {
     if bytes_per_sec == 0 {
         return "0 B/s".to_string();
@@ -34,6 +43,7 @@ pub fn format_speed_or_zero(bytes_per_sec: u64) -> String {
 }
 
 /// Formats remaining time as `m:ss`, `h:mm:ss`, `"∞"` (> 99h), or `""` when `speed == 0`.
+#[must_use]
 pub fn format_eta(remaining_bytes: u64, speed_bytes_per_sec: u64) -> String {
     if speed_bytes_per_sec == 0 {
         return String::new();
@@ -78,6 +88,7 @@ mod tests {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(1023), "1023 B");
         assert_eq!(format_bytes(1024), "1 KB");
+        assert_eq!(format_bytes(1_048_575), "1 MB");
         assert_eq!(format_bytes(1536), "1.5 KB");
         assert_eq!(format_bytes(12_897_485), "12.3 MB");
         assert_eq!(format_bytes(1_299_227_607), "1.21 GB");

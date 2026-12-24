@@ -1,0 +1,90 @@
+import { Theme, NoticeKind } from "../theme.slint";
+
+export component FloatingToast inherits Rectangle {
+    in property <length> host-width: 0px;
+    in property <length> host-height: 0px;
+    property <NoticeKind> kind: NoticeKind.none;
+    property <string> detail: "";
+    property <int> count: 0;
+    property <bool> toast-visible: false;
+
+    public function show(next-kind: NoticeKind, next-detail: string, next-count: int) {
+        root.kind = next-kind;
+        root.detail = next-detail;
+        root.count = next-count;
+        root.toast-visible = true;
+        toast-timer.running = false;
+        toast-timer.running = true;
+    }
+
+    toast-timer := Timer {
+        interval: 3200ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.toast-visible = false;
+        }
+    }
+
+    property <string> toast-text: kind == NoticeKind.task-added ? @tr("Download task added")
+        : kind == NoticeKind.task-retried ? @tr("Task retried")
+        : kind == NoticeKind.failed-retried ? @tr("Retried {0} failed task(s)", count)
+        : kind == NoticeKind.failed-cleared ? @tr("Cleared {0} failed task(s)", count)
+        : kind == NoticeKind.task-prioritized ? @tr("Moved task to top of queue")
+        : kind == NoticeKind.file-selection-applied ? @tr("File selection updated")
+        : kind == NoticeKind.file-selection-empty ? @tr("Select at least one file to download")
+        : kind == NoticeKind.file-not-found ? @tr("Local file not found; it may have been moved or deleted")
+        : kind == NoticeKind.speed-limit-changed
+            ? (detail == "0" || detail == ""
+                ? @tr("Download speed limit removed")
+                : @tr("Download speed limited to {0}", detail))
+        : kind == NoticeKind.upload-speed-limit-changed
+            ? (detail == "0" || detail == ""
+                ? @tr("Upload speed limit removed")
+                : @tr("Upload speed limited to {0}", detail))
+        : kind == NoticeKind.browser-rpc-configured ? @tr("Browser RPC configured — restart backend to apply")
+        : kind == NoticeKind.trackers-updating ? @tr("Fetching public BitTorrent trackers…")
+        : kind == NoticeKind.trackers-updated ? @tr("Updated {0} public BitTorrent trackers", count)
+        : kind == NoticeKind.trackers-update-failed ? @tr("Failed to update trackers: {0}", detail)
+        : kind == NoticeKind.update-available ? @tr("New version FluxDL v{0} is available", detail)
+        : kind == NoticeKind.update-up-to-date ? @tr("You are already running the latest version")
+        : kind == NoticeKind.update-downloading ? @tr("Downloading FluxDL v{0}…", detail)
+        : kind == NoticeKind.update-ready-to-restart ? @tr("FluxDL v{0} downloaded — restart to apply", detail)
+        : kind == NoticeKind.update-failed ? @tr("Update failed: {0}", detail)
+        : kind == NoticeKind.action-failed ? @tr("Action failed: {0}", detail)
+        : kind == NoticeKind.completed-cleared ? @tr("Completed history cleared")
+        : kind == NoticeKind.copied ? @tr("Copied to clipboard")
+        : kind == NoticeKind.add-failed ? @tr("Failed to add task: {0}", detail)
+        : kind == NoticeKind.delete-files-failed ? @tr("{0} local file(s) could not be deleted", count)
+        : kind == NoticeKind.config-reloaded ? @tr("Configuration reloaded")
+        : kind == NoticeKind.conf-path-switched ? @tr("Switched aria2.conf path")
+        : kind == NoticeKind.invalid-setting ? @tr("Invalid value for {0}", detail)
+        : kind == NoticeKind.sleep-triggered ? @tr("All downloads finished — entering sleep mode")
+        : kind == NoticeKind.shutdown-scheduled ? @tr("All downloads finished — shutting down in 60s")
+        : kind == NoticeKind.shutdown-cancelled ? @tr("Scheduled shutdown cancelled")
+        : "";
+
+    visible: root.toast-visible && root.toast-text != "";
+    max-width: min(520px, max(200px, root.host-width - Theme.sp-6));
+    x: max(Theme.sp-4, root.host-width - self.width - Theme.sp-4);
+    y: root.host-height - self.height - 42px;
+    height: 36px;
+    border-radius: Theme.radius-md;
+    background: Theme.toast-bg;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+
+        Text {
+            text: root.toast-text;
+            color: Theme.toast-text;
+            font-size: Theme.fs-sm;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}

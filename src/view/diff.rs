@@ -12,6 +12,7 @@ pub enum DiffPlan {
 }
 
 /// Computes whether the list can be patched in place or must be rebuilt.
+#[must_use]
 pub fn plan(old: &[TaskView], new: &[TaskView]) -> DiffPlan {
     if old.len() != new.len() {
         return DiffPlan::Rebuild;
@@ -52,7 +53,7 @@ mod tests {
             error_code: String::new(),
             error_message: String::new(),
             primary_uri: "https://example.com/file.bin".to_string(),
-            completed_bytes: (10_000_000.0 * progress) as u64,
+            completed_bytes: 1_000_000,
             total_bytes: 10_000_000,
             speed_bytes: 1_000_000,
         }

@@ -1,6 +1,6 @@
-//! Public BitTorrent tracker list fetching sources and pure parser.
+//! Public `BitTorrent` tracker list fetching sources and pure parser.
 
-/// Primary and fallback mirrors for public BitTorrent trackers (`ngosang/trackerslist`).
+/// Primary and fallback mirrors for public `BitTorrent` trackers (`ngosang/trackerslist`).
 pub const PUBLIC_TRACKER_SOURCES: &[&str] = &[
     "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt",
     "https://cdn.jsdelivr.net/gh/ngosang/trackerslist@master/trackers_best.txt",
@@ -8,6 +8,7 @@ pub const PUBLIC_TRACKER_SOURCES: &[&str] = &[
 ];
 
 /// Parses newline- or comma-separated tracker text into a deduplicated list of valid tracker URLs.
+#[must_use]
 pub fn parse_tracker_list(raw: &str) -> Vec<String> {
     let mut result = Vec::new();
     for line in raw.lines() {
@@ -28,20 +29,24 @@ pub fn parse_tracker_list(raw: &str) -> Vec<String> {
 }
 
 /// Formats a slice of tracker URLs as aria2's comma-separated `bt-tracker` value.
+#[must_use]
 pub fn format_trackers_csv(trackers: &[String]) -> String {
     trackers.join(",")
 }
 
 fn is_valid_tracker_url(url: &str) -> bool {
+    const PREFIXES: [&str; 5] = ["udp://", "http://", "https://", "ws://", "wss://"];
+
     if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
-    let lower = url.to_ascii_lowercase();
-    (lower.starts_with("udp://") && url.len() > 6)
-        || (lower.starts_with("http://") && url.len() > 7)
-        || (lower.starts_with("https://") && url.len() > 8)
-        || (lower.starts_with("ws://") && url.len() > 5)
-        || (lower.starts_with("wss://") && url.len() > 6)
+    PREFIXES.iter().any(|prefix| {
+        url.len() > prefix.len()
+            && url
+                .as_bytes()
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+    })
 }
 
 #[cfg(test)]
@@ -79,6 +84,9 @@ udp://bad url with spaces:80/announce
 
     #[test]
     fn parse_tracker_list_handles_empty_input() {
-        assert!(parse_tracker_list("   \n# comment only\n").is_empty());
+        assert_eq!(
+            parse_tracker_list("   \n# comment only\n"),
+            Vec::<String>::new()
+        );
     }
 }

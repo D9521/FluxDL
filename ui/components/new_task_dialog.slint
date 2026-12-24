@@ -18,17 +18,23 @@ export component NewTaskDialog inherits Rectangle {
     in-out property <string> opt-cookie: "";
     in-out property <string> opt-proxy: "";
     in-out property <string> opt-max-conn: "";
+    in property <int> submit-seq: 0;
 
+    pure callback is-non-blank(string) -> bool;
     callback pick-torrent();
     callback pick-save-dir();
     callback submit(string, string, string, NewTaskOptionsData);
+
+    property <bool> can-submit: torrent-path != "" || root.is-non-blank(uris-text);
 
     init => {
         uri-edit.focus();
     }
 
-    public function focus-input() {
-        uri-edit.focus();
+    changed submit-seq => {
+        if submit-seq > 0 {
+            root.submit-if-valid();
+        }
     }
 
     public function clear-fields() {
@@ -45,7 +51,7 @@ export component NewTaskDialog inherits Rectangle {
     }
 
     public function submit-if-valid() {
-        if uris-text != "" || torrent-path != "" {
+        if root.can-submit {
             root.submit(
                 root.uris-text,
                 root.torrent-path,
@@ -100,9 +106,13 @@ export component NewTaskDialog inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                FluxIconButton {
-                    icon: @image-url("../icons/close.svg");
-                    clicked => { root.open = false; }
+                VerticalLayout {
+                    alignment: center;
+                    FluxIconButton {
+                        icon: @image-url("../icons/close.svg");
+                        tooltip: @tr("Close");
+                        clicked => { root.open = false; }
+                    }
                 }
             }
 
@@ -159,11 +169,15 @@ export component NewTaskDialog inherits Rectangle {
                                     overflow: elide;
                                 }
 
-                                FluxIconButton {
-                                    icon: @image-url("../icons/close.svg");
-                                    clicked => {
-                                        root.torrent-path = "";
-                                        root.torrent-name = "";
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluxIconButton {
+                                        icon: @image-url("../icons/close.svg");
+                                        tooltip: @tr("Remove torrent");
+                                        clicked => {
+                                            root.torrent-path = "";
+                                            root.torrent-name = "";
+                                        }
                                     }
                                 }
                             }
@@ -399,7 +413,7 @@ export component NewTaskDialog inherits Rectangle {
                 FluxButton {
                     text: @tr("Download");
                     variant: ButtonVariant.primary;
-                    enabled: uris-text != "" || torrent-path != "";
+                    enabled: root.can-submit;
                     clicked => { root.submit-if-valid(); }
                 }
             }

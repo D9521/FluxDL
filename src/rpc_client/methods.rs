@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 use super::types::{DownloadStatus, FileEntry, GlobalStat, Snapshot, VersionInfo};
 use super::{Aria2Rpc, RpcError};
 
+/// Maximum waiting/stopped entries requested per `poll_snapshot` tick.
+const MAX_SNAPSHOT_ITEMS: usize = 1000;
+
 /// Task fields requested in `poll_snapshot` to keep payloads small and predictable.
 pub const TASK_KEYS: &[&str] = &[
     "gid",
@@ -30,25 +33,30 @@ pub const TASK_KEYS: &[&str] = &[
 
 impl Aria2Rpc {
     /// Calls `aria2.getVersion`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call or response decoding fails.
     pub async fn get_version(&mut self) -> Result<VersionInfo, RpcError> {
         self.call("aria2.getVersion", vec![]).await
     }
 
     /// Calls `aria2.addUri` with one or more mirror URIs and optional per-download options.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call or response decoding fails.
     pub async fn add_uri(
         &mut self,
         uris: Vec<String>,
         options: Option<BTreeMap<String, String>>,
     ) -> Result<String, RpcError> {
-        let mapped = options.map(|opts| {
-            opts.into_iter()
-                .map(|(k, v)| (k, Value::String(v)))
-                .collect()
-        });
-        self.add_uri_with_values(uris, mapped).await
+        self.add_uri_with_values(uris, map_string_options(options))
+            .await
     }
 
     /// Calls `aria2.addUri` with typed JSON option values (e.g. `header: ["Cookie: ..."]`).
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call or response decoding fails.
     pub async fn add_uri_with_values(
         &mut self,
         uris: Vec<String>,
@@ -64,20 +72,22 @@ impl Aria2Rpc {
     }
 
     /// Calls `aria2.addTorrent` with base64-encoded `.torrent` bytes and optional options.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call or response decoding fails.
     pub async fn add_torrent(
         &mut self,
         torrent_bytes: &[u8],
         options: Option<BTreeMap<String, String>>,
     ) -> Result<String, RpcError> {
-        let mapped = options.map(|opts| {
-            opts.into_iter()
-                .map(|(k, v)| (k, Value::String(v)))
-                .collect()
-        });
-        self.add_torrent_with_values(torrent_bytes, mapped).await
+        self.add_torrent_with_values(torrent_bytes, map_string_options(options))
+            .await
     }
 
     /// Calls `aria2.addTorrent` with typed JSON option values.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call or response decoding fails.
     pub async fn add_torrent_with_values(
         &mut self,
         torrent_bytes: &[u8],
@@ -95,52 +105,82 @@ impl Aria2Rpc {
     }
 
     /// Calls `aria2.pause`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn pause(&mut self, gid: &str) -> Result<String, RpcError> {
         self.call("aria2.pause", vec![json!(gid)]).await
     }
 
     /// Calls `aria2.unpause`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn unpause(&mut self, gid: &str) -> Result<String, RpcError> {
         self.call("aria2.unpause", vec![json!(gid)]).await
     }
 
     /// Calls `aria2.forcePause`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn force_pause(&mut self, gid: &str) -> Result<String, RpcError> {
         self.call("aria2.forcePause", vec![json!(gid)]).await
     }
 
     /// Calls `aria2.pauseAll`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn pause_all(&mut self) -> Result<String, RpcError> {
         self.call("aria2.pauseAll", vec![]).await
     }
 
     /// Calls `aria2.unpauseAll`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn unpause_all(&mut self) -> Result<String, RpcError> {
         self.call("aria2.unpauseAll", vec![]).await
     }
 
     /// Calls `aria2.remove`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn remove(&mut self, gid: &str) -> Result<String, RpcError> {
         self.call("aria2.remove", vec![json!(gid)]).await
     }
 
     /// Calls `aria2.forceRemove`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn force_remove(&mut self, gid: &str) -> Result<String, RpcError> {
         self.call("aria2.forceRemove", vec![json!(gid)]).await
     }
 
     /// Calls `aria2.removeDownloadResult`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn remove_download_result(&mut self, gid: &str) -> Result<String, RpcError> {
         self.call("aria2.removeDownloadResult", vec![json!(gid)])
             .await
     }
 
     /// Calls `aria2.purgeDownloadResult`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn purge_download_result(&mut self) -> Result<String, RpcError> {
         self.call("aria2.purgeDownloadResult", vec![]).await
     }
 
     /// Calls `aria2.tellStatus` for `gid` with optional field filter `keys`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call or response decoding fails.
     pub async fn tell_status(
         &mut self,
         gid: &str,
@@ -154,11 +194,17 @@ impl Aria2Rpc {
     }
 
     /// Calls `aria2.getFiles` for `gid`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call or response decoding fails.
     pub async fn get_files(&mut self, gid: &str) -> Result<Vec<FileEntry>, RpcError> {
         self.call("aria2.getFiles", vec![json!(gid)]).await
     }
 
     /// Calls `aria2.changePosition` for `gid` (e.g. `pos = 0, how = "POS_SET"` to move to queue front).
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn change_position(
         &mut self,
         gid: &str,
@@ -173,6 +219,9 @@ impl Aria2Rpc {
     }
 
     /// Calls `aria2.changeOption` to update per-download options (e.g. `select-file`).
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn change_option(
         &mut self,
         gid: &str,
@@ -183,11 +232,17 @@ impl Aria2Rpc {
     }
 
     /// Calls `aria2.getGlobalOption`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn get_global_option(&mut self) -> Result<BTreeMap<String, String>, RpcError> {
         self.call("aria2.getGlobalOption", vec![]).await
     }
 
     /// Calls `aria2.changeGlobalOption`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn change_global_option(
         &mut self,
         options: &BTreeMap<String, String>,
@@ -197,21 +252,33 @@ impl Aria2Rpc {
     }
 
     /// Calls `aria2.shutdown`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn shutdown(&mut self) -> Result<String, RpcError> {
         self.call("aria2.shutdown", vec![]).await
     }
 
     /// Calls `aria2.forceShutdown`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn force_shutdown(&mut self) -> Result<String, RpcError> {
         self.call("aria2.forceShutdown", vec![]).await
     }
 
     /// Calls `aria2.saveSession`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the RPC call fails.
     pub async fn save_session(&mut self) -> Result<String, RpcError> {
         self.call("aria2.saveSession", vec![]).await
     }
 
     /// Fetches global statistics plus active, waiting, and stopped tasks in a single `system.multicall`.
+    ///
+    /// # Errors
+    /// Returns [`RpcError`] if the multicall or any sub-call fails.
     pub async fn poll_snapshot(&mut self) -> Result<Snapshot, RpcError> {
         let keys = json!(TASK_KEYS);
         let calls = vec![
@@ -219,20 +286,15 @@ impl Aria2Rpc {
             ("aria2.tellActive", vec![keys.clone()]),
             (
                 "aria2.tellWaiting",
-                vec![json!(0), json!(1000), keys.clone()],
+                vec![json!(0), json!(MAX_SNAPSHOT_ITEMS), keys.clone()],
             ),
-            ("aria2.tellStopped", vec![json!(0), json!(1000), keys]),
+            (
+                "aria2.tellStopped",
+                vec![json!(0), json!(MAX_SNAPSHOT_ITEMS), keys],
+            ),
         ];
 
-        let mut results = self.multicall(calls).await?;
-        if results.len() != 4 {
-            return Err(RpcError::Decode(format!(
-                "expected 4 multicall results, got {}",
-                results.len()
-            )));
-        }
-
-        let mut iter = results.drain(..);
+        let mut iter = self.multicall(calls).await?.into_iter();
         let global_stat = decode_subcall::<GlobalStat>(iter.next())?;
         let active = decode_subcall::<Vec<DownloadStatus>>(iter.next())?;
         let waiting = decode_subcall::<Vec<DownloadStatus>>(iter.next())?;
@@ -245,6 +307,16 @@ impl Aria2Rpc {
             stopped,
         })
     }
+}
+
+fn map_string_options(
+    options: Option<BTreeMap<String, String>>,
+) -> Option<BTreeMap<String, Value>> {
+    options.map(|opts| {
+        opts.into_iter()
+            .map(|(k, v)| (k, Value::String(v)))
+            .collect()
+    })
 }
 
 fn decode_subcall<T: serde::de::DeserializeOwned>(

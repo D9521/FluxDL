@@ -17,6 +17,10 @@ impl CollectingSink {
     fn snapshot(&self) -> Vec<UiEvent> {
         self.events.lock().unwrap().clone()
     }
+
+    fn has(&self, pred: impl Fn(&UiEvent) -> bool) -> bool {
+        self.snapshot().iter().any(pred)
+    }
 }
 
 impl UiSink for CollectingSink {
@@ -41,7 +45,6 @@ async fn controller_lifecycle_apply_setting_and_clean_shutdown() {
 
     let sink = CollectingSink::default();
     let (tx, rx) = mpsc::unbounded_channel();
-
     let handle = tokio::spawn(run(
         ControllerConfig {
             data_dir: data_dir.clone(),
@@ -53,15 +56,11 @@ async fn controller_lifecycle_apply_setting_and_clean_shutdown() {
         sink.clone(),
     ));
 
-    // Wait for Connected.
     wait_until(Duration::from_secs(12), || {
-        sink.snapshot()
-            .iter()
-            .any(|e| matches!(e, UiEvent::Backend(BackendState::Connected { .. })))
+        sink.has(|e| matches!(e, UiEvent::Backend(BackendState::Connected { .. })))
     })
     .await;
 
-    // Apply a whitelisted UI setting and verify aria2.conf + Synced event.
     tx.send(Command::ApplySetting {
         key: "max-concurrent-downloads".to_string(),
         value: Some("3".to_string()),
@@ -69,39 +68,27 @@ async fn controller_lifecycle_apply_setting_and_clean_shutdown() {
     .unwrap();
 
     wait_until(Duration::from_secs(5), || {
-        sink.snapshot().iter().any(|e| {
+        sink.has(|e| {
             matches!(
                 e,
-                UiEvent::Settings(map) if map.get("max-concurrent-downloads").map(String::as_str) == Some("3")
+                UiEvent::Settings(map)
+                    if map.get("max-concurrent-downloads").map(String::as_str) == Some("3")
             )
         })
     })
     .await;
 
     let conf_text = fs::read_to_string(data_dir.join("aria2.conf")).unwrap();
-    assert!(
-        conf_text.contains("max-concurrent-downloads=3"),
-        "aria2.conf was not patched"
-    );
+    assert!(conf_text.contains("max-concurrent-downloads=3"));
+    assert!(sink.has(|e| matches!(e, UiEvent::Sync(SyncState::Synced))));
 
-    assert!(
-        sink.snapshot()
-            .iter()
-            .any(|e| matches!(e, UiEvent::Sync(SyncState::Synced)))
-    );
-
-    // Graceful shutdown.
     tx.send(Command::Shutdown).unwrap();
     tokio::time::timeout(Duration::from_secs(8), handle)
         .await
         .expect("controller did not finish shutdown in time")
         .expect("controller task panicked");
 
-    assert!(
-        sink.snapshot()
-            .iter()
-            .any(|e| matches!(e, UiEvent::ShutdownComplete))
-    );
+    assert!(sink.has(|e| matches!(e, UiEvent::ShutdownComplete)));
 }
 
 async fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) {

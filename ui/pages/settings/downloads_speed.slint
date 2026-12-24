@@ -7,7 +7,7 @@ import {
     FluxSwitch,
     FluxSegmented,
 } from "../../components/controls.slint";
-import { SectionHeader, SettingsCard, CardDivider, SettingRow } from "common.slint";
+import { SectionHeader, SettingsCard, CardDivider, SettingRow, StackedSettingRow } from "common.slint";
 
 export component DownloadsSection inherits VerticalLayout {
     in property <bool> highlighted: false;
@@ -64,17 +64,29 @@ export component DownloadsSection inherits VerticalLayout {
 
     SettingsCard {
         highlighted: root.highlighted;
-        SettingRow {
+        StackedSettingRow {
             label: @tr("Download folder");
-            hint: setting-dir;
 
-            FluxButton {
-                text: @tr("Choose…");
-                icon: @image-url("../../icons/folder.svg");
-                has-icon: true;
-                variant: ButtonVariant.secondary;
-                compact: true;
-                clicked => { root.pick-download-dir(); }
+            HorizontalLayout {
+                spacing: Theme.sp-2;
+
+                FluxTextField {
+                    horizontal-stretch: 1;
+                    text: setting-dir;
+                    read-only: true;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    FluxButton {
+                        text: @tr("Choose…");
+                        icon: @image-url("../../icons/folder.svg");
+                        has-icon: true;
+                        variant: ButtonVariant.secondary;
+                        compact: true;
+                        clicked => { root.pick-download-dir(); }
+                    }
+                }
             }
         }
 
@@ -167,12 +179,12 @@ export component DownloadsSection inherits VerticalLayout {
 
         CardDivider {}
 
-        SettingRow {
+        StackedSettingRow {
             label: @tr("File pre-allocation");
             hint: @tr("Use none for SSDs; falloc or prealloc reduces fragmentation on HDDs");
 
             FluxSegmented {
-                width: 248px;
+                max-width: 360px;
                 options: ["none", "trunc", "prealloc", "falloc"];
                 current <=> root.setting-file-alloc-index;
                 selected(idx) => {
@@ -194,7 +206,7 @@ export component DownloadsSection inherits VerticalLayout {
                 : @tr("Reduces disk writes (e.g. 16M, 32M, 0 = off). Takes effect after restart.");
 
             FluxTextField {
-                width: 140px;
+                width: 156px;
                 text <=> root.setting-disk-cache;
                 placeholder: "32M";
                 invalid: disk-cache-invalid;

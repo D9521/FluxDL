@@ -17,6 +17,7 @@ pub enum TrayAction {
 }
 
 /// Formats the localized tray hover tooltip from current download throughput and active count.
+#[must_use]
 pub fn format_tray_tooltip(lang: Lang, down_speed: &str, num_active: u64) -> String {
     if num_active > 0 {
         match lang {
@@ -39,6 +40,7 @@ pub struct SystemTray;
 
 #[cfg(not(windows))]
 impl SystemTray {
+    #[must_use]
     pub fn spawn(
         _initial_lang: Lang,
         _on_action: impl Fn(TrayAction) + Send + Sync + 'static,
@@ -50,6 +52,7 @@ impl SystemTray {
 
     pub fn set_tooltip(&self, _tip: &str) {}
 
+    #[must_use]
     pub fn is_active(&self) -> bool {
         false
     }
@@ -61,8 +64,10 @@ impl SystemTray {
 
 #[cfg(windows)]
 mod imp {
+    use std::collections::VecDeque;
+    use std::ffi::c_void;
     use std::ptr;
-    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
 
@@ -76,11 +81,12 @@ mod imp {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_SEPARATOR,
-        MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-        SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu,
-        TranslateMessage, WM_APP, WM_COMMAND, WM_COPYDATA, WM_DESTROY, WM_LBUTTONDBLCLK,
-        WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+        DispatchMessageW, GetCursorPos, GetMessageW, IDI_APPLICATION, IsWindow, LoadIconW,
+        MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+        RegisterWindowMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+        TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_COMMAND, WM_COPYDATA,
+        WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+        WS_OVERLAPPED,
     };
 
     use super::{TrayAction, format_tray_tooltip};
@@ -99,6 +105,8 @@ mod imp {
     const CMD_PAUSE_ALL: usize = 1004;
     const CMD_QUIT: usize = 1005;
 
+    const MAX_QUEUED_NOTIFS: usize = 16;
+
     struct PendingNotification {
         title: String,
         body: String,
@@ -106,10 +114,10 @@ mod imp {
     }
 
     struct SharedTrayState {
-        hwnd: AtomicIsize,
+        hwnd: AtomicPtr<c_void>,
         icon_active: AtomicBool,
         lang: AtomicU8,
-        pending_notif: Mutex<Option<PendingNotification>>,
+        pending_notifs: Mutex<VecDeque<PendingNotification>>,
         last_tip: Mutex<String>,
         pending_tip: Mutex<Option<String>>,
         callback: Box<dyn Fn(TrayAction) + Send + Sync + 'static>,
@@ -120,6 +128,12 @@ mod imp {
 
     static ACTIVE_STATE: Mutex<Option<Arc<SharedTrayState>>> = Mutex::new(None);
 
+    fn clear_active_state() {
+        if let Ok(mut slot) = ACTIVE_STATE.lock() {
+            *slot = None;
+        }
+    }
+
     /// Owns the hidden Windows message-loop thread driving the notification area icon.
     pub struct SystemTray {
         state: Arc<SharedTrayState>,
@@ -127,6 +141,7 @@ mod imp {
     }
 
     impl SystemTray {
+        #[must_use]
         pub fn spawn(
             initial_lang: Lang,
             on_action: impl Fn(TrayAction) + Send + Sync + 'static,
@@ -138,10 +153,10 @@ mod imp {
             let initial_tip = format_tray_tooltip(initial_lang, "0 B/s", 0);
 
             let state = Arc::new(SharedTrayState {
-                hwnd: AtomicIsize::new(0),
+                hwnd: AtomicPtr::new(ptr::null_mut()),
                 icon_active: AtomicBool::new(false),
                 lang: AtomicU8::new(encode_lang(initial_lang)),
-                pending_notif: Mutex::new(None),
+                pending_notifs: Mutex::new(VecDeque::new()),
                 last_tip: Mutex::new(initial_tip),
                 pending_tip: Mutex::new(None),
                 callback: Box::new(on_action),
@@ -155,15 +170,21 @@ mod imp {
             }
 
             let thread_state = Arc::clone(&state);
-            let handle = thread::Builder::new()
+            let Ok(handle) = thread::Builder::new()
                 .name("fluxdl-tray".into())
                 .stack_size(512 * 1024)
-                .spawn(move || run_tray_loop(thread_state, ready_tx))
-                .ok()?;
+                .spawn(move || run_tray_loop(&thread_state, &ready_tx))
+            else {
+                clear_active_state();
+                return None;
+            };
 
             let ok = ready_rx.recv().unwrap_or(false);
             if !ok {
-                let _ = handle.join();
+                if let Err(err) = handle.join() {
+                    fluxdl::logging::error(&format!("tray thread failed during startup: {err:?}"));
+                }
+                clear_active_state();
                 return None;
             }
 
@@ -194,7 +215,7 @@ mod imp {
             if !changed || !self.is_active() {
                 return;
             }
-            let hwnd = self.state.hwnd.load(Ordering::Acquire) as HWND;
+            let hwnd: HWND = self.state.hwnd.load(Ordering::Acquire);
             if hwnd.is_null() {
                 return;
             }
@@ -202,12 +223,14 @@ mod imp {
                 *guard = Some(tip.to_string());
             }
             // SAFETY: Posting custom WM_APP message to our own hidden tray window.
+            #[expect(unsafe_code, reason = "PostMessageW schedules tray tooltip update")]
             unsafe {
                 PostMessageW(hwnd, WM_TRAY_UPDATE_TIP, 0, 0);
             }
         }
 
         /// Returns `true` when the tray icon is actively registered with the Windows taskbar.
+        #[must_use]
         pub fn is_active(&self) -> bool {
             self.state.icon_active.load(Ordering::Acquire)
         }
@@ -216,18 +239,25 @@ mod imp {
             if !self.is_active() {
                 return;
             }
-            let hwnd = self.state.hwnd.load(Ordering::Acquire) as HWND;
+            let hwnd: HWND = self.state.hwnd.load(Ordering::Acquire);
             if hwnd.is_null() {
                 return;
             }
-            if let Ok(mut guard) = self.state.pending_notif.lock() {
-                *guard = Some(PendingNotification {
+            if let Ok(mut queue) = self.state.pending_notifs.lock() {
+                if queue.len() >= MAX_QUEUED_NOTIFS {
+                    queue.pop_front();
+                }
+                queue.push_back(PendingNotification {
                     title: title.to_string(),
                     body: body.to_string(),
                     is_error,
                 });
             }
             // SAFETY: Posting custom WM_APP message to our own hidden tray window.
+            #[expect(
+                unsafe_code,
+                reason = "PostMessageW schedules tray balloon notification"
+            )]
             unsafe {
                 PostMessageW(hwnd, WM_TRAY_NOTIFY, 0, 0);
             }
@@ -241,19 +271,25 @@ mod imp {
             if self.state.closed.swap(true, Ordering::AcqRel) {
                 return;
             }
-            let hwnd = self.state.hwnd.load(Ordering::Acquire) as HWND;
-            if !hwnd.is_null() {
+            let hwnd: HWND = self.state.hwnd.load(Ordering::Acquire);
+            let posted = if hwnd.is_null() {
+                false
+            } else {
                 // SAFETY: Ask tray thread to remove the icon and exit its message loop cleanly.
-                unsafe {
-                    PostMessageW(hwnd, WM_TRAY_SHUTDOWN, 0, 0);
-                }
+                #[expect(unsafe_code, reason = "PostMessageW requests tray shutdown")]
+                let ok = unsafe { PostMessageW(hwnd, WM_TRAY_SHUTDOWN, 0, 0) };
+                ok != 0
+            };
+
+            // Never self-join or block forever if the tray thread could not be signalled.
+            if let Some(handle) = self.thread.take()
+                && posted
+                && thread::current().id() != handle.thread().id()
+                && let Err(err) = handle.join()
+            {
+                fluxdl::logging::error(&format!("tray thread panicked during shutdown: {err:?}"));
             }
-            if let Some(handle) = self.thread.take() {
-                let _ = handle.join();
-            }
-            if let Ok(mut slot) = ACTIVE_STATE.lock() {
-                *slot = None;
-            }
+            clear_active_state();
         }
     }
 
@@ -263,12 +299,64 @@ mod imp {
         }
     }
 
-    fn run_tray_loop(state: Arc<SharedTrayState>, ready_tx: std::sync::mpsc::SyncSender<bool>) {
+    fn run_tray_loop(state: &Arc<SharedTrayState>, ready_tx: &std::sync::mpsc::SyncSender<bool>) {
+        let Some(hwnd) = create_hidden_tray_window() else {
+            if ready_tx.send(false).is_err() {
+                // Caller already dropped receiver.
+            }
+            return;
+        };
+
+        state.hwnd.store(hwnd, Ordering::Release);
+        let initial_tip = state
+            .last_tip
+            .lock()
+            .map_or_else(|_| "FluxDL".to_string(), |g| g.clone());
+        // SAFETY: `hwnd` is a valid hidden window created on this thread.
+        #[expect(
+            unsafe_code,
+            reason = "register tray icon on newly created hidden HWND"
+        )]
+        let added = unsafe { add_tray_icon(hwnd, &initial_tip) };
+        state.icon_active.store(added, Ordering::Release);
+
+        // Keep the message window running even if Shell_TrayWnd isn't ready yet (e.g. during
+        // Windows login auto-start): TaskbarCreated will register the icon once Explorer starts,
+        // and the window also handles single-instance wake-up & WM_COPYDATA forwarding.
+        if ready_tx.send(true).is_err() {
+            // Caller dropped receiver before loop started.
+        }
+
+        // SAFETY: Standard Win32 message loop for this thread's hidden window.
+        #[expect(unsafe_code, reason = "Win32 message loop and post-exit HWND cleanup")]
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&raw mut msg, ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&raw const msg);
+                DispatchMessageW(&raw const msg);
+            }
+
+            if IsWindow(hwnd) != 0 {
+                if state.icon_active.swap(false, Ordering::AcqRel) {
+                    remove_tray_icon(hwnd);
+                }
+                DestroyWindow(hwnd);
+            }
+            state.hwnd.store(ptr::null_mut(), Ordering::Release);
+        }
+    }
+
+    fn create_hidden_tray_window() -> Option<HWND> {
         let class_name = to_wide(TRAY_WINDOW_CLASS);
         let title = to_wide("FluxDL Tray");
 
-        // SAFETY: Standard Win32 hidden window registration and message loop.
-        unsafe {
+        // SAFETY: Registers a window class and creates a hidden message-only top-level window
+        // owned by the current thread.
+        #[expect(
+            unsafe_code,
+            reason = "RegisterClassW and CreateWindowExW for hidden tray HWND"
+        )]
+        let hwnd = unsafe {
             let hinst = GetModuleHandleW(ptr::null());
             let wc = WNDCLASSW {
                 style: 0,
@@ -284,7 +372,7 @@ mod imp {
             };
             RegisterClassW(&raw const wc);
 
-            let hwnd = CreateWindowExW(
+            CreateWindowExW(
                 0,
                 class_name.as_ptr(),
                 title.as_ptr(),
@@ -297,44 +385,26 @@ mod imp {
                 ptr::null_mut(),
                 hinst,
                 ptr::null(),
-            );
-            if hwnd.is_null() {
-                let _ = ready_tx.send(false);
-                return;
-            }
-
-            state.hwnd.store(hwnd as isize, Ordering::Release);
-            let initial_tip = state
-                .last_tip
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_else(|_| "FluxDL".to_string());
-            let added = add_tray_icon(hwnd, &initial_tip);
-            state.icon_active.store(added, Ordering::Release);
-            // Keep the message window running even if Shell_TrayWnd isn't ready yet (e.g. during
-            // Windows login auto-start): TaskbarCreated will register the icon once Explorer starts,
-            // and the window also handles single-instance wake-up & WM_COPYDATA forwarding.
-            let _ = ready_tx.send(true);
-
-            let mut msg: MSG = std::mem::zeroed();
-            while GetMessageW(&raw mut msg, ptr::null_mut(), 0, 0) > 0 {
-                TranslateMessage(&raw const msg);
-                DispatchMessageW(&raw const msg);
-            }
-
-            if state.icon_active.swap(false, Ordering::AcqRel) {
-                remove_tray_icon(hwnd);
-            }
-            state.hwnd.store(0, Ordering::Release);
-        }
+            )
+        };
+        (!hwnd.is_null()).then_some(hwnd)
     }
 
+    #[expect(unsafe_code, reason = "Win32 WNDPROC extern system callback")]
     unsafe extern "system" fn tray_wnd_proc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        // Never allow a Rust panic to unwind across the `extern "system"` Win32 FFI boundary.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dispatch_tray_message(hwnd, msg, wparam, lparam)
+        }));
+        result.unwrap_or(0)
+    }
+
+    fn dispatch_tray_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let state = ACTIVE_STATE.lock().ok().and_then(|g| g.clone());
 
         if let Some(ref st) = state {
@@ -343,166 +413,254 @@ mod imp {
                 return 0;
             }
             if st.taskbar_created_msg != 0 && msg == st.taskbar_created_msg {
-                let tip = st
-                    .last_tip
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_else(|_| "FluxDL".to_string());
-                let added = unsafe { add_tray_icon(hwnd, &tip) };
-                st.icon_active.store(added, Ordering::Release);
+                handle_taskbar_created(hwnd, st);
                 return 0;
             }
         }
 
         match msg {
-            WM_COPYDATA => {
-                if lparam != 0
-                    && let Some(ref st) = state
-                {
-                    // SAFETY: Windows guarantees `lparam` points to a valid `COPYDATASTRUCT`
-                    // for the synchronous duration of `WM_COPYDATA`.
-                    let cds = unsafe { &*(lparam as *const COPYDATASTRUCT) };
-                    let len = cds.cbData as usize;
-                    if cds.dwData == COPYDATA_MAGIC
-                        && !cds.lpData.is_null()
-                        && len > 0
-                        && len <= MAX_COPYDATA_BYTES
-                    {
-                        let bytes =
-                            unsafe { std::slice::from_raw_parts(cds.lpData.cast::<u8>(), len) };
-                        if let Some(payload) = LaunchPayload::decode(bytes) {
-                            (st.callback)(TrayAction::OpenPayload(payload));
-                            return 1;
-                        }
-                    }
-                }
-                0
-            }
+            WM_COPYDATA => handle_copydata(state.as_deref(), lparam),
             WM_TRAY_CALLBACK => {
-                let mouse_msg = (lparam & 0xFFFF) as u32;
-                match mouse_msg {
-                    WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
-                        if let Some(ref st) = state {
-                            (st.callback)(TrayAction::ShowWindow);
-                        }
-                    }
-                    WM_RBUTTONUP => {
-                        if let Some(ref st) = state {
-                            let lang = decode_lang(st.lang.load(Ordering::Relaxed));
-                            unsafe {
-                                show_context_menu(hwnd, lang);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                handle_tray_callback(hwnd, state.as_deref(), lparam);
                 0
             }
             WM_COMMAND => {
-                let cmd = wparam & 0xFFFF;
-                if let Some(ref st) = state {
-                    match cmd {
-                        CMD_SHOW => (st.callback)(TrayAction::ShowWindow),
-                        CMD_NEW_TASK => (st.callback)(TrayAction::NewTask),
-                        CMD_RESUME_ALL => (st.callback)(TrayAction::ResumeAll),
-                        CMD_PAUSE_ALL => (st.callback)(TrayAction::PauseAll),
-                        CMD_QUIT => (st.callback)(TrayAction::Quit),
-                        _ => {}
-                    }
-                }
+                handle_tray_command(state.as_deref(), wparam);
                 0
             }
             WM_TRAY_NOTIFY => {
-                if let Some(ref st) = state
-                    && let Ok(mut guard) = st.pending_notif.lock()
-                    && let Some(notif) = guard.take()
-                {
-                    unsafe {
-                        show_balloon(hwnd, &notif.title, &notif.body, notif.is_error);
-                    }
-                }
+                handle_tray_notify(hwnd, state.as_deref());
                 0
             }
             WM_TRAY_UPDATE_TIP => {
-                if let Some(ref st) = state
-                    && let Ok(mut guard) = st.pending_tip.lock()
-                    && let Some(tip) = guard.take()
-                {
-                    unsafe {
-                        update_tray_tooltip(hwnd, &tip);
-                    }
-                }
+                handle_update_tip(hwnd, state.as_deref());
                 0
             }
             WM_TRAY_SHUTDOWN => {
-                unsafe {
-                    remove_tray_icon(hwnd);
-                    DestroyWindow(hwnd);
-                }
+                handle_tray_shutdown(hwnd, state.as_deref());
                 0
             }
             WM_DESTROY => {
+                // SAFETY: Exiting the tray thread's GetMessageW loop on window destruction.
+                #[expect(unsafe_code, reason = "PostQuitMessage terminates tray message loop")]
                 unsafe {
                     PostQuitMessage(0);
                 }
                 0
             }
-            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            _ => {
+                // SAFETY: Standard Win32 default window procedure delegation.
+                #[expect(unsafe_code, reason = "DefWindowProcW default Win32 message handling")]
+                unsafe {
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
+            }
         }
     }
 
+    fn handle_taskbar_created(hwnd: HWND, st: &SharedTrayState) {
+        let tip = st
+            .last_tip
+            .lock()
+            .map_or_else(|_| "FluxDL".to_string(), |g| g.clone());
+        // SAFETY: `hwnd` is our active tray window on the tray thread.
+        #[expect(unsafe_code, reason = "re-register tray icon after Explorer restarts")]
+        let added = unsafe { add_tray_icon(hwnd, &tip) };
+        st.icon_active.store(added, Ordering::Release);
+    }
+
+    fn handle_copydata(state: Option<&SharedTrayState>, lparam: LPARAM) -> LRESULT {
+        let (Some(st), true) = (state, lparam != 0) else {
+            return 0;
+        };
+        // SAFETY: Windows guarantees `lparam` points to a valid `COPYDATASTRUCT` for the
+        // synchronous duration of `WM_COPYDATA`, and `lpData` is readable for `cbData` bytes.
+        #[expect(unsafe_code, reason = "read COPYDATASTRUCT payload from WM_COPYDATA")]
+        let payload = unsafe {
+            let cds = &*(lparam as *const COPYDATASTRUCT);
+            let len = cds.cbData as usize;
+            if cds.dwData != COPYDATA_MAGIC
+                || cds.lpData.is_null()
+                || len == 0
+                || len > MAX_COPYDATA_BYTES
+            {
+                return 0;
+            }
+            let bytes = std::slice::from_raw_parts(cds.lpData.cast::<u8>(), len);
+            LaunchPayload::decode(bytes)
+        };
+        let Some(payload) = payload else {
+            return 0;
+        };
+        (st.callback)(TrayAction::OpenPayload(payload));
+        1
+    }
+
+    fn handle_tray_callback(hwnd: HWND, state: Option<&SharedTrayState>, lparam: LPARAM) {
+        let Some(st) = state else {
+            return;
+        };
+        let Ok(mouse_msg) = u32::try_from(lparam & 0xFFFF) else {
+            return;
+        };
+        match mouse_msg {
+            WM_LBUTTONUP | WM_LBUTTONDBLCLK => (st.callback)(TrayAction::ShowWindow),
+            WM_RBUTTONUP => {
+                let lang = decode_lang(st.lang.load(Ordering::Relaxed));
+                // SAFETY: `hwnd` is our active tray window on the tray thread.
+                #[expect(unsafe_code, reason = "display Win32 tray context menu")]
+                unsafe {
+                    show_context_menu(hwnd, lang);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_tray_command(state: Option<&SharedTrayState>, wparam: WPARAM) {
+        let Some(st) = state else {
+            return;
+        };
+        match wparam & 0xFFFF {
+            CMD_SHOW => (st.callback)(TrayAction::ShowWindow),
+            CMD_NEW_TASK => (st.callback)(TrayAction::NewTask),
+            CMD_RESUME_ALL => (st.callback)(TrayAction::ResumeAll),
+            CMD_PAUSE_ALL => (st.callback)(TrayAction::PauseAll),
+            CMD_QUIT => (st.callback)(TrayAction::Quit),
+            _ => {}
+        }
+    }
+
+    fn handle_tray_notify(hwnd: HWND, state: Option<&SharedTrayState>) {
+        let Some(st) = state else {
+            return;
+        };
+        // Drain notifications into a local Vec and drop the lock BEFORE blocking Shell IPC.
+        let batch: Vec<PendingNotification> = st
+            .pending_notifs
+            .lock()
+            .map_or_else(|_| Vec::new(), |mut q| q.drain(..).collect());
+        for notif in batch {
+            // SAFETY: `hwnd` is our active tray window on the tray thread.
+            #[expect(unsafe_code, reason = "display Win32 tray balloon notification")]
+            unsafe {
+                show_balloon(hwnd, &notif.title, &notif.body, notif.is_error);
+            }
+        }
+    }
+
+    fn handle_update_tip(hwnd: HWND, state: Option<&SharedTrayState>) {
+        let Some(st) = state else {
+            return;
+        };
+        // Release the mutex BEFORE calling blocking `Shell_NotifyIconW`.
+        let tip = st.pending_tip.lock().ok().and_then(|mut g| g.take());
+        if let Some(tip) = tip {
+            // SAFETY: `hwnd` is our active tray window on the tray thread.
+            #[expect(unsafe_code, reason = "update Win32 tray icon hover tooltip")]
+            unsafe {
+                update_tray_tooltip(hwnd, &tip);
+            }
+        }
+    }
+
+    fn handle_tray_shutdown(hwnd: HWND, state: Option<&SharedTrayState>) {
+        if let Some(st) = state {
+            st.icon_active.store(false, Ordering::Release);
+            st.hwnd.store(ptr::null_mut(), Ordering::Release);
+        }
+        // SAFETY: `hwnd` is our tray window on the tray thread; remove icon before destroying it.
+        #[expect(unsafe_code, reason = "remove tray icon and destroy hidden tray HWND")]
+        unsafe {
+            remove_tray_icon(hwnd);
+            DestroyWindow(hwnd);
+        }
+    }
+
+    /// # Safety
+    /// `hwnd` must be a valid window handle owned by the calling thread.
+    #[expect(
+        unsafe_code,
+        reason = "zero-initialize Win32 NOTIFYICONDATAW POD struct"
+    )]
     unsafe fn base_nid(hwnd: HWND) -> NOTIFYICONDATAW {
+        // SAFETY: `NOTIFYICONDATAW` is a plain POD C struct.
         let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
-        nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        nid.cbSize = u32::try_from(size_of::<NOTIFYICONDATAW>()).unwrap_or(0);
         nid.hWnd = hwnd;
         nid.uID = 1;
         nid
     }
 
+    /// # Safety
+    /// `hwnd` must be a valid window handle owned by the calling thread.
+    #[expect(unsafe_code, reason = "register tray icon via Shell_NotifyIconW")]
     unsafe fn add_tray_icon(hwnd: HWND, tip: &str) -> bool {
-        let mut nid = unsafe { base_nid(hwnd) };
-        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        nid.uCallbackMessage = WM_TRAY_CALLBACK;
-        let hinst = unsafe { GetModuleHandleW(ptr::null()) };
-        // Load embedded Swiss icon resource ID 1 (MAKEINTRESOURCEW(1) from assets/fluxdl.rc).
-        let icon = unsafe { LoadIconW(hinst, ptr::without_provenance::<u16>(1)) };
-        nid.hIcon = if icon.is_null() {
-            unsafe { LoadIconW(ptr::null_mut(), IDI_APPLICATION) }
-        } else {
-            icon
-        };
-        write_wide_buf(&mut nid.szTip, tip);
-        unsafe { Shell_NotifyIconW(NIM_ADD, &raw const nid) != 0 }
+        // SAFETY: Caller guarantees `hwnd` is a valid window owned by this thread.
+        unsafe {
+            let mut nid = base_nid(hwnd);
+            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            nid.uCallbackMessage = WM_TRAY_CALLBACK;
+            let hinst = GetModuleHandleW(ptr::null());
+            // Load embedded Swiss icon resource ID 1 (MAKEINTRESOURCEW(1) from assets/fluxdl.rc).
+            let icon = LoadIconW(hinst, ptr::without_provenance::<u16>(1));
+            nid.hIcon = if icon.is_null() {
+                LoadIconW(ptr::null_mut(), IDI_APPLICATION)
+            } else {
+                icon
+            };
+            write_wide_buf(&mut nid.szTip, tip);
+            Shell_NotifyIconW(NIM_ADD, &raw const nid) != 0
+        }
     }
 
+    /// # Safety
+    /// `hwnd` must be a valid window handle owned by the calling thread.
+    #[expect(unsafe_code, reason = "update tray tooltip via Shell_NotifyIconW")]
     unsafe fn update_tray_tooltip(hwnd: HWND, tip: &str) {
-        let mut nid = unsafe { base_nid(hwnd) };
-        nid.uFlags = NIF_TIP;
-        write_wide_buf(&mut nid.szTip, tip);
+        // SAFETY: Caller guarantees `hwnd` is valid.
         unsafe {
+            let mut nid = base_nid(hwnd);
+            nid.uFlags = NIF_TIP;
+            write_wide_buf(&mut nid.szTip, tip);
             Shell_NotifyIconW(NIM_MODIFY, &raw const nid);
         }
     }
 
+    /// # Safety
+    /// `hwnd` must be a valid window handle owned by the calling thread.
+    #[expect(unsafe_code, reason = "remove tray icon via Shell_NotifyIconW")]
     unsafe fn remove_tray_icon(hwnd: HWND) {
-        let nid = unsafe { base_nid(hwnd) };
+        // SAFETY: Caller guarantees `hwnd` is valid.
         unsafe {
+            let nid = base_nid(hwnd);
             Shell_NotifyIconW(NIM_DELETE, &raw const nid);
         }
     }
 
+    /// # Safety
+    /// `hwnd` must be a valid window handle owned by the calling thread.
+    #[expect(unsafe_code, reason = "show tray balloon via Shell_NotifyIconW")]
     unsafe fn show_balloon(hwnd: HWND, title: &str, body: &str, is_error: bool) {
-        let mut nid = unsafe { base_nid(hwnd) };
-        nid.uFlags = NIF_INFO;
-        nid.dwInfoFlags = if is_error { NIIF_ERROR } else { NIIF_INFO };
-        write_wide_buf(&mut nid.szInfoTitle, title);
-        write_wide_buf(&mut nid.szInfo, body);
+        // SAFETY: Caller guarantees `hwnd` is valid.
         unsafe {
+            let mut nid = base_nid(hwnd);
+            nid.uFlags = NIF_INFO;
+            nid.dwInfoFlags = if is_error { NIIF_ERROR } else { NIIF_INFO };
+            write_wide_buf(&mut nid.szInfoTitle, title);
+            write_wide_buf(&mut nid.szInfo, body);
             Shell_NotifyIconW(NIM_MODIFY, &raw const nid);
         }
     }
 
+    /// # Safety
+    /// `hwnd` must be a valid window handle owned by the calling thread.
+    #[expect(
+        unsafe_code,
+        reason = "create and track native Win32 popup context menu"
+    )]
     unsafe fn show_context_menu(hwnd: HWND, lang: Lang) {
+        // SAFETY: Caller guarantees `hwnd` is valid on the calling thread.
         let hmenu = unsafe { CreatePopupMenu() };
         if hmenu.is_null() {
             return;
@@ -531,6 +689,8 @@ mod imp {
         let w_pause = to_wide(lbl_pause);
         let w_quit = to_wide(lbl_quit);
 
+        // SAFETY: All label buffers are NUL-terminated UTF-16 and live across `AppendMenuW`;
+        // `hmenu` is destroyed unconditionally after `TrackPopupMenu`.
         unsafe {
             AppendMenuW(hmenu, MF_STRING, CMD_SHOW, w_show.as_ptr());
             AppendMenuW(hmenu, MF_STRING, CMD_NEW_TASK, w_new.as_ptr());
@@ -552,6 +712,8 @@ mod imp {
                 hwnd,
                 ptr::null(),
             );
+            // Required by Microsoft Shell docs so future tray context menus dismiss cleanly.
+            PostMessageW(hwnd, WM_NULL, 0, 0);
             DestroyMenu(hmenu);
         }
     }
@@ -559,21 +721,33 @@ mod imp {
     fn register_msg(name: &str) -> u32 {
         let wide = to_wide(name);
         // SAFETY: Valid NUL-terminated UTF-16 message name.
-        unsafe { RegisterWindowMessageW(wide.as_ptr()) }
+        #[expect(unsafe_code, reason = "RegisterWindowMessageW Win32 FFI call")]
+        unsafe {
+            RegisterWindowMessageW(wide.as_ptr())
+        }
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn write_wide_buf(buf: &mut [u16], text: &str) {
+    pub(super) fn write_wide_buf(buf: &mut [u16], text: &str) {
         buf.fill(0);
-        if buf.is_empty() {
+        let max_len = buf.len().saturating_sub(1);
+        if max_len == 0 {
             return;
         }
-        let max_len = buf.len() - 1;
-        for (dst, ch) in buf.iter_mut().take(max_len).zip(text.encode_utf16()) {
-            *dst = ch;
+        let mut pos = 0usize;
+        let mut units = [0u16; 2];
+        for ch in text.chars() {
+            let encoded = ch.encode_utf16(&mut units);
+            if pos + encoded.len() > max_len {
+                break;
+            }
+            if let Some(dst) = buf.get_mut(pos..pos + encoded.len()) {
+                dst.copy_from_slice(encoded);
+                pos += encoded.len();
+            }
         }
     }
 
@@ -605,5 +779,14 @@ mod tests {
             "FluxDL · ↓ 5.2 MB/s · 1 active"
         );
         assert_eq!(format_tray_tooltip(Lang::En, "0 B/s", 0), "FluxDL · Idle");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_wide_buf_never_splits_surrogate_pairs() {
+        let mut buf = [0u16; 4]; // max 3 UTF-16 units + NUL
+        // 'a' (1 unit) + 'b' (1 unit) + '🚀' (2 units) -> must stop before '🚀' instead of writing lone high surrogate.
+        imp::write_wide_buf(&mut buf, "ab🚀");
+        assert_eq!(buf, [u16::from(b'a'), u16::from(b'b'), 0, 0]);
     }
 }

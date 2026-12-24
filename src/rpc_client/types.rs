@@ -107,7 +107,7 @@ pub struct UriEntry {
     pub status: String,
 }
 
-/// BitTorrent metadata attached to a download task.
+/// `BitTorrent` metadata attached to a download task.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BtInfo {
@@ -136,6 +136,7 @@ pub struct Snapshot {
 impl DownloadStatus {
     /// Derives a user-friendly display name using priority:
     /// BT info name -> first file basename -> last segment of first URI -> gid.
+    #[must_use]
     pub fn display_name(&self) -> String {
         if let Some(name) = self
             .bittorrent
@@ -171,6 +172,12 @@ impl DownloadStatus {
     }
 
     /// Computes normalized download progress in `[0.0, 1.0]`.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "progress ratio is normalized to [0.0, 1.0] for UI display"
+    )]
     pub fn progress(&self) -> f32 {
         if self.total_length == 0 {
             return if self.status == TaskStatus::Complete {
@@ -183,6 +190,7 @@ impl DownloadStatus {
     }
 
     /// Estimates remaining download seconds, or `None` when speed or total size is unknown.
+    #[must_use]
     pub fn eta_secs(&self) -> Option<u64> {
         if self.download_speed == 0 || self.total_length == 0 {
             return None;
@@ -195,13 +203,15 @@ impl DownloadStatus {
     }
 
     /// Returns `true` when this task is fetching magnet metadata prior to actual torrent download.
+    #[must_use]
     pub fn is_bt_metadata(&self) -> bool {
         let missing_bt_info = self
             .bittorrent
             .as_ref()
             .and_then(|bt| bt.info.as_ref())
             .is_none();
-        let has_bt_marker = self.info_hash.is_some() || self.bittorrent.is_some();
+        let has_bt_marker =
+            self.info_hash.as_deref().is_some_and(|h| !h.is_empty()) || self.bittorrent.is_some();
         let has_metadata_path = self
             .files
             .first()
@@ -216,12 +226,14 @@ fn extract_basename(path: &str) -> Option<&str> {
 
 fn extract_uri_filename(uri: &str) -> Option<&str> {
     let clean = uri.split(['?', '#']).next().unwrap_or(uri);
-    let path_part = match clean.split_once("://") {
-        Some((_scheme, after_scheme)) => {
-            let slash_idx = after_scheme.find('/')?;
-            &after_scheme[slash_idx + 1..]
+    let path_part = if let Some((_scheme, after_scheme)) = clean.split_once("://") {
+        after_scheme.split_once('/')?.1
+    } else {
+        // Reject scheme-only URIs such as `magnet:` that have no path component.
+        if clean.contains(':') {
+            return None;
         }
-        None => clean,
+        clean
     };
     let trimmed = path_part.trim_end_matches('/');
     trimmed.rsplit('/').find(|seg| !seg.is_empty())
@@ -238,26 +250,27 @@ enum StringOrU64 {
     Num(u64),
 }
 
+fn parse_u64_val<E: serde::de::Error>(val: StringOrU64) -> Result<u64, E> {
+    match val {
+        StringOrU64::Str(s) => s.parse::<u64>().map_err(E::custom),
+        StringOrU64::Num(n) => Ok(n),
+    }
+}
+
 fn deserialize_u64_from_str<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
     D: Deserializer<'de>,
 {
-    match StringOrU64::deserialize(deserializer)? {
-        StringOrU64::Str(s) => s.parse::<u64>().map_err(serde::de::Error::custom),
-        StringOrU64::Num(n) => Ok(n),
-    }
+    parse_u64_val(StringOrU64::deserialize(deserializer)?)
 }
 
 fn deserialize_opt_u64_from_str<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let opt = Option::<StringOrU64>::deserialize(deserializer)?;
-    match opt {
-        None => Ok(None),
-        Some(StringOrU64::Str(s)) => s.parse::<u64>().map(Some).map_err(serde::de::Error::custom),
-        Some(StringOrU64::Num(n)) => Ok(Some(n)),
-    }
+    Option::<StringOrU64>::deserialize(deserializer)?
+        .map(parse_u64_val)
+        .transpose()
 }
 
 #[derive(Deserialize)]
@@ -302,7 +315,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_string_encoded_numbers_in_stat_and_status() {
+    fn parse_string_encoded_numbers_in_global_stat() {
         let stat_json = r#"{
             "downloadSpeed": "1048576",
             "uploadSpeed": "2048",
@@ -318,7 +331,10 @@ mod tests {
         assert_eq!(stat.num_waiting, 1);
         assert_eq!(stat.num_stopped, 3);
         assert_eq!(stat.num_stopped_total, 10);
+    }
 
+    #[test]
+    fn parse_string_encoded_numbers_in_download_status() {
         let status_json = r#"{
             "gid": "2089b05ecca3d829",
             "status": "active",
@@ -350,6 +366,43 @@ mod tests {
         assert!((status.progress() - 0.25).abs() < 1e-6);
         assert_eq!(status.eta_secs(), Some(15));
         assert!(!status.is_bt_metadata());
+    }
+
+    #[test]
+    fn magnet_uri_does_not_display_scheme_only_and_empty_info_hash_is_not_bt() {
+        let mut status = DownloadStatus {
+            gid: "mag123".into(),
+            status: TaskStatus::Active,
+            total_length: 0,
+            completed_length: 0,
+            upload_length: 0,
+            download_speed: 0,
+            upload_speed: 0,
+            connections: 0,
+            error_code: None,
+            error_message: None,
+            dir: String::new(),
+            files: vec![FileEntry {
+                index: 1,
+                path: String::new(),
+                length: 0,
+                completed_length: 0,
+                selected: true,
+                uris: vec![UriEntry {
+                    uri: "magnet:?xt=urn:btih:0123456789abcdef&dn=Demo".into(),
+                    status: "used".into(),
+                }],
+            }],
+            bittorrent: None,
+            info_hash: Some(String::new()),
+            num_seeders: None,
+            seeder: None,
+        };
+        assert_eq!(status.display_name(), "mag123");
+        assert!(!status.is_bt_metadata());
+
+        status.info_hash = Some("0123456789abcdef".into());
+        assert!(status.is_bt_metadata());
     }
 
     #[test]

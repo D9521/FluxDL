@@ -26,6 +26,11 @@ pub struct TaskOptions {
 
 impl TaskOptions {
     /// Validates and builds the aria2 JSON-RPC options map for `addUri` / `addTorrent`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable validation error if any provided option contains invalid
+    /// characters, path traversal sequences, or out-of-range values.
     pub fn build_aria2_options(
         &self,
         dir: Option<&str>,
@@ -33,49 +38,36 @@ impl TaskOptions {
     ) -> Result<Option<BTreeMap<String, Value>>, String> {
         let mut map = BTreeMap::new();
 
-        if let Some(d) = dir.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(d) = trimmed_non_empty(dir) {
             if d.chars().any(char::is_control) {
                 return Err("dir contains control characters".to_string());
             }
             map.insert("dir".to_string(), Value::String(d.to_string()));
         }
 
-        if allow_out && let Some(out) = self.out.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        {
-            if out.chars().any(char::is_control)
-                || out.contains('/')
-                || out.contains('\\')
-                || out == "."
-                || out == ".."
-                || out.contains("..")
-            {
+        if allow_out && let Some(out) = trimmed_non_empty(self.out.as_deref()) {
+            if !is_valid_custom_filename(out) {
                 return Err("invalid custom filename".to_string());
             }
             map.insert("out".to_string(), Value::String(out.to_string()));
         }
 
-        if let Some(referer) = self
-            .referer
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(referer) = trimmed_non_empty(self.referer.as_deref()) {
             if referer.chars().any(char::is_control) {
                 return Err("invalid referer".to_string());
             }
             map.insert("referer".to_string(), Value::String(referer.to_string()));
         }
 
-        if let Some(cookie) = self
-            .cookie
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(cookie) = trimmed_non_empty(self.cookie.as_deref()) {
             if cookie.chars().any(char::is_control) {
                 return Err("invalid cookie".to_string());
             }
-            let header_val = if cookie.len() >= 7 && cookie[..7].eq_ignore_ascii_case("cookie:") {
+            let has_prefix = cookie
+                .as_bytes()
+                .get(..7)
+                .is_some_and(|head| head.eq_ignore_ascii_case(b"cookie:"));
+            let header_val = if has_prefix {
                 cookie.to_string()
             } else {
                 format!("Cookie: {cookie}")
@@ -86,22 +78,12 @@ impl TaskOptions {
             );
         }
 
-        if let Some(proxy) = self
-            .all_proxy
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(proxy) = trimmed_non_empty(self.all_proxy.as_deref()) {
             validate(&ValueKind::Proxy, proxy).map_err(|e| format!("all-proxy: {e}"))?;
             map.insert("all-proxy".to_string(), Value::String(proxy.to_string()));
         }
 
-        if let Some(max_conn) = self
-            .max_connection_per_server
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(max_conn) = trimmed_non_empty(self.max_connection_per_server.as_deref()) {
             validate(&ValueKind::Int { min: 1, max: 16 }, max_conn)
                 .map_err(|e| format!("max-connection-per-server: {e}"))?;
             map.insert(
@@ -110,12 +92,19 @@ impl TaskOptions {
             );
         }
 
-        if map.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(map))
-        }
+        Ok((!map.is_empty()).then_some(map))
     }
+}
+
+fn trimmed_non_empty(opt: Option<&str>) -> Option<&str> {
+    opt.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn is_valid_custom_filename(out: &str) -> bool {
+    !out.chars().any(char::is_control)
+        && !out.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        && out != "."
+        && !out.contains("..")
 }
 
 /// Asynchronous command issued by the UI layer.
@@ -154,6 +143,15 @@ pub enum Command {
     },
     /// Clears all completed download records from aria2 without deleting local files.
     ClearCompleted,
+    /// Pauses multiple selected tasks in a single batch.
+    BatchPause(Vec<String>),
+    /// Resumes multiple selected tasks in a single batch.
+    BatchResume(Vec<String>),
+    /// Removes multiple selected tasks (optionally deleting local files).
+    BatchRemove {
+        gids: Vec<String>,
+        delete_files: bool,
+    },
     PauseAll,
     ResumeAll,
     /// Applies a single whitelisted setting change (`None` comments out / unsets the key).
@@ -161,9 +159,15 @@ pub enum Command {
         key: String,
         value: Option<String>,
     },
+    /// Applies `max-overall-download-limit` from the quick throttle popup and emits
+    /// [`super::event::Notice::SpeedLimitChanged`] only after persistence succeeds.
+    QuickSetDownLimit(String),
+    /// Applies `max-overall-upload-limit` from the quick throttle popup and emits
+    /// [`super::event::Notice::UploadSpeedLimitChanged`] only after persistence succeeds.
+    QuickSetUpLimit(String),
     /// One-click browser RPC wizard: enables CORS and ensures a fixed 24-char secret.
     EnableBrowserIntegration,
-    /// Downloads public BitTorrent trackers via managed `aria2c` and updates `bt-tracker`.
+    /// Downloads public `BitTorrent` trackers via managed `aria2c` and updates `bt-tracker`.
     UpdatePublicTrackers,
     /// Checks GitHub Releases (`D9521/FluxDL`) for a newer version.
     CheckForUpdates {
@@ -251,5 +255,36 @@ mod tests {
             ..TaskOptions::default()
         };
         assert!(bad_conn.build_aria2_options(None, true).is_err());
+    }
+
+    #[test]
+    fn task_options_handles_multibyte_utf8_cookie_and_rejects_windows_colon_out() {
+        // Multi-byte UTF-8 where byte index 7 falls mid-codepoint must never panic.
+        let utf8_cookie = TaskOptions {
+            cookie: Some("名稱=中文值".into()),
+            ..TaskOptions::default()
+        };
+        let map = utf8_cookie
+            .build_aria2_options(None, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            map.get("header"),
+            Some(&Value::Array(vec![Value::String(
+                "Cookie: 名稱=中文值".into()
+            )]))
+        );
+
+        // Windows drive-relative path and NTFS alternate data stream syntax must be rejected.
+        for bad in ["D:evil.exe", "file.txt:ads", "bad*name.zip"] {
+            let opts = TaskOptions {
+                out: Some(bad.into()),
+                ..TaskOptions::default()
+            };
+            assert!(
+                opts.build_aria2_options(None, true).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
     }
 }

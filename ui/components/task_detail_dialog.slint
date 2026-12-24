@@ -77,6 +77,7 @@ component InfoFieldRow inherits HorizontalLayout {
             width: 24px;
             height: 24px;
             icon: @image-url("../icons/copy.svg");
+            tooltip: @tr("Copy");
             clicked => { root.copy(root.value); }
         }
     }
@@ -86,14 +87,35 @@ export component TaskDetailDialog inherits Rectangle {
     in-out property <bool> open: false;
     in property <TaskDetailData> detail;
     in property <[TaskFileRowData]> files: [];
-    in property <bool> selection-dirty: false;
+    in-out property <bool> selection-dirty: false;
+    in property <int> close-request-seq: 0;
 
     callback refresh(string);
     callback retry(string);
     callback copy-text(string);
     callback reveal-folder(string, string);
     callback toggle-file-selection(int);
+    callback select-all-files();
+    callback deselect-all-files();
+    callback invert-file-selection();
     callback apply-file-selection(string);
+
+    property <bool> confirm-discard-open: false;
+
+    changed close-request-seq => {
+        if close-request-seq > 0 {
+            root.request-close();
+        }
+    }
+
+    public function request-close() {
+        if root.selection-dirty {
+            root.confirm-discard-open = true;
+        } else {
+            root.confirm-discard-open = false;
+            root.open = false;
+        }
+    }
 
     property <bool> is-error: detail.state == TaskState.error;
     property <bool> can-select-files: files.length > 1
@@ -126,8 +148,8 @@ export component TaskDetailDialog inherits Rectangle {
         detail.error-code != "" ? detail.error-code : "-",
         error-reason,
         error-detail-text)
-        + (detail.primary-uri != "" ? "\nURL: " + detail.primary-uri : "")
-        + (detail.dir != "" ? "\nDir: " + detail.dir : "");
+        + (detail.primary-uri != "" ? @tr("\nURL: {0}", detail.primary-uri) : "")
+        + (detail.dir != "" ? @tr("\nDir: {0}", detail.dir) : "");
 
     // Live refresh only while the detail dialog is open (no overhead when closed).
     detail-refresh-timer := Timer {
@@ -144,7 +166,7 @@ export component TaskDetailDialog inherits Rectangle {
     background: Theme.scrim;
 
     TouchArea {
-        clicked => { root.open = false; }
+        clicked => { root.request-close(); }
     }
 
     Rectangle {
@@ -222,15 +244,23 @@ export component TaskDetailDialog inherits Rectangle {
                     }
                 }
 
-                FluxIconButton {
-                    icon: @image-url("../icons/refresh.svg");
-                    enabled: detail.gid != "";
-                    clicked => { root.refresh(detail.gid); }
+                VerticalLayout {
+                    alignment: center;
+                    FluxIconButton {
+                        icon: @image-url("../icons/refresh.svg");
+                        tooltip: @tr("Refresh");
+                        enabled: detail.gid != "";
+                        clicked => { root.refresh(detail.gid); }
+                    }
                 }
 
-                FluxIconButton {
-                    icon: @image-url("../icons/close.svg");
-                    clicked => { root.open = false; }
+                VerticalLayout {
+                    alignment: center;
+                    FluxIconButton {
+                        icon: @image-url("../icons/close.svg");
+                        tooltip: @tr("Close");
+                        clicked => { root.request-close(); }
+                    }
                 }
             }
 
@@ -251,6 +281,24 @@ export component TaskDetailDialog inherits Rectangle {
                 }
             }
 
+            if !detail.loaded: Rectangle {
+                height: 28px;
+                border-radius: Theme.radius-sm;
+                background: Theme.accent-soft;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: @tr("Loading live task details…");
+                        color: Theme.accent;
+                        font-size: Theme.fs-xs;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
             ScrollView {
                 vertical-stretch: 1;
 
@@ -268,11 +316,11 @@ export component TaskDetailDialog inherits Rectangle {
                         }
                         StatChip {
                             label: @tr("Download Speed");
-                            value: detail.down-speed != "" ? detail.down-speed : "0 B/s";
+                            value: detail.down-speed != "" ? detail.down-speed : (detail.loaded ? "0 B/s" : "…");
                         }
                         StatChip {
                             label: @tr("Upload Speed");
-                            value: detail.up-speed != "" ? detail.up-speed : "0 B/s";
+                            value: !detail.loaded ? "…" : (detail.up-speed != "" ? detail.up-speed : "0 B/s");
                         }
                         StatChip {
                             label: @tr("ETA");
@@ -292,11 +340,11 @@ export component TaskDetailDialog inherits Rectangle {
                         }
                         StatChip {
                             label: @tr("Uploaded");
-                            value: detail.uploaded != "" ? detail.uploaded : "0 B";
+                            value: !detail.loaded ? "…" : (detail.uploaded != "" ? detail.uploaded : "0 B");
                         }
                         StatChip {
                             label: @tr("Connections");
-                            value: detail.connections;
+                            value: !detail.loaded ? "…" : detail.connections;
                         }
                         if detail.has-seeders: StatChip {
                             label: @tr("Seeders");
@@ -381,13 +429,13 @@ export component TaskDetailDialog inherits Rectangle {
                             }
 
                             InfoFieldRow {
-                                label: "GID";
+                                label: @tr("GID");
                                 value: detail.gid;
                                 copy(s) => { root.copy-text(s); }
                             }
 
                             if detail.info-hash != "": InfoFieldRow {
-                                label: "InfoHash";
+                                label: @tr("InfoHash");
                                 value: detail.info-hash;
                                 copy(s) => { root.copy-text(s); }
                             }
@@ -417,12 +465,44 @@ export component TaskDetailDialog inherits Rectangle {
                                     vertical-alignment: center;
                                 }
 
-                                if root.can-select-files: FluxButton {
-                                    text: @tr("Apply Selection");
-                                    variant: ButtonVariant.primary;
+                                if root.can-select-files: VerticalLayout {
+                                    alignment: center;
+                                    FluxButton {
+                                        text: @tr("Apply Selection");
+                                        variant: ButtonVariant.primary;
+                                        compact: true;
+                                        enabled: root.selection-dirty;
+                                        clicked => {
+                                            root.confirm-discard-open = false;
+                                            root.apply-file-selection(detail.gid);
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.can-select-files: HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+
+                                FluxButton {
+                                    text: @tr("Select All");
+                                    variant: ButtonVariant.secondary;
                                     compact: true;
-                                    enabled: root.selection-dirty;
-                                    clicked => { root.apply-file-selection(detail.gid); }
+                                    clicked => { root.select-all-files(); }
+                                }
+
+                                FluxButton {
+                                    text: @tr("Deselect All");
+                                    variant: ButtonVariant.secondary;
+                                    compact: true;
+                                    clicked => { root.deselect-all-files(); }
+                                }
+
+                                FluxButton {
+                                    text: @tr("Invert");
+                                    variant: ButtonVariant.secondary;
+                                    compact: true;
+                                    clicked => { root.invert-file-selection(); }
                                 }
                             }
 
@@ -443,6 +523,7 @@ export component TaskDetailDialog inherits Rectangle {
                                         FluxCheckbox {
                                             checked: f.selected;
                                             label: "";
+                                            accessible-label: f.name != "" ? f.name : @tr("File #{0}", f.index);
                                             width: 20px;
                                             toggled(_) => { root.toggle-file-selection(idx); }
                                         }
@@ -498,6 +579,65 @@ export component TaskDetailDialog inherits Rectangle {
                 }
             }
 
+            // Unsaved file selection close warning banner
+            if root.confirm-discard-open && root.selection-dirty: Rectangle {
+                height: 48px;
+                border-radius: Theme.radius-md;
+                border-width: 1px;
+                border-color: Theme.warning;
+                background: Theme.warning-soft;
+
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        padding-left: Theme.sp-3;
+                        padding-right: Theme.sp-3;
+                        spacing: Theme.sp-2;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: @tr("Unapplied file selection changes will be lost.");
+                            color: Theme.warning;
+                            font-size: Theme.fs-xs;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        FluxButton {
+                            text: @tr("Keep Editing");
+                            variant: ButtonVariant.ghost;
+                            compact: true;
+                            clicked => { root.confirm-discard-open = false; }
+                        }
+
+                        FluxButton {
+                            text: @tr("Discard");
+                            variant: ButtonVariant.danger;
+                            compact: true;
+                            clicked => {
+                                root.selection-dirty = false;
+                                root.confirm-discard-open = false;
+                                root.open = false;
+                            }
+                        }
+
+                        FluxButton {
+                            text: @tr("Apply & Close");
+                            variant: ButtonVariant.primary;
+                            compact: true;
+                            clicked => {
+                                root.apply-file-selection(detail.gid);
+                                root.confirm-discard-open = false;
+                                if !root.selection-dirty {
+                                    root.open = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Rectangle {
                 height: 1px;
                 background: Theme.border;
@@ -528,7 +668,7 @@ export component TaskDetailDialog inherits Rectangle {
                 FluxButton {
                     text: @tr("Close");
                     variant: ButtonVariant.secondary;
-                    clicked => { root.open = false; }
+                    clicked => { root.request-close(); }
                 }
 
                 if root.is-error && detail.gid != "": FluxButton {

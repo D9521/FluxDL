@@ -1,16 +1,94 @@
 import { Theme, BackendStatus } from "../theme.slint";
 
+component SpeedTriggerPill inherits Rectangle {
+    in property <string> arrow: "↓";
+    in property <string> speed-text: "0 B/s";
+    in property <string> limit-value: "0";
+    in property <bool> active: false;
+    callback clicked();
+
+    property <bool> is-throttled: limit-value != "" && limit-value != "0";
+
+    height: 20px;
+    border-radius: 4px;
+    background: active ? Theme.accent-soft
+        : (touch.has-hover ? Theme.surface-hover : transparent);
+    animate background { duration: Theme.anim; }
+
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 6px;
+        spacing: 5px;
+
+        Text {
+            text: root.arrow + " " + root.speed-text;
+            color: root.is-throttled ? Theme.warning : Theme.text-2;
+            font-size: Theme.fs-xs;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+
+        if root.is-throttled: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 16px;
+                border-radius: 8px;
+                background: Theme.warning-soft;
+
+                HorizontalLayout {
+                    padding-left: 5px;
+                    padding-right: 5px;
+                    spacing: 3px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("../icons/gauge.svg");
+                            width: 10px;
+                            height: 10px;
+                            colorize: Theme.warning;
+                        }
+                    }
+
+                    Text {
+                        text: @tr("Limit {0}", root.limit-value);
+                        color: Theme.warning;
+                        font-size: 10px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        if !root.is-throttled: VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../icons/gauge.svg");
+                width: 11px;
+                height: 11px;
+                colorize: touch.has-hover ? Theme.accent : Theme.text-3;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component StatusBar inherits Rectangle {
     in property <string> down-speed: "0 B/s";
     in property <string> up-speed: "0 B/s";
     in property <int> active-count: 0;
     in property <string> down-limit: "0";
+    in property <string> up-limit: "0";
     in property <bool> throttle-menu-open: false;
+    in property <bool> throttle-is-upload: false;
     in property <BackendStatus> backend-status: BackendStatus.starting;
     in property <string> aria2-version: "";
-    callback toggle-throttle-menu();
-
-    property <bool> is-throttled: down-limit != "" && down-limit != "0";
+    callback toggle-throttle-menu(bool);
 
     height: 28px;
     background: Theme.sidebar;
@@ -41,87 +119,29 @@ export component StatusBar inherits Rectangle {
         spacing: Theme.sp-4;
 
         HorizontalLayout {
-            spacing: Theme.sp-3;
+            spacing: Theme.sp-2;
             alignment: start;
 
-            // U9: Clickable download speed & quick throttle trigger
             VerticalLayout {
                 alignment: center;
-                Rectangle {
-                    height: 20px;
-                    border-radius: 4px;
-                    background: throttle-menu-open ? Theme.accent-soft
-                        : (speed-touch.has-hover ? Theme.surface-hover : transparent);
-                    animate background { duration: Theme.anim; }
-
-                    HorizontalLayout {
-                        padding-left: 5px;
-                        padding-right: 6px;
-                        spacing: 5px;
-
-                        Text {
-                            text: "↓ " + down-speed;
-                            color: root.is-throttled ? Theme.warning : Theme.text-2;
-                            font-size: Theme.fs-xs;
-                            font-weight: 500;
-                            vertical-alignment: center;
-                        }
-
-                        if root.is-throttled: Rectangle {
-                            height: 16px;
-                            y: 2px;
-                            border-radius: 8px;
-                            background: Theme.warning-soft;
-
-                            HorizontalLayout {
-                                padding-left: 5px;
-                                padding-right: 5px;
-                                spacing: 3px;
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Image {
-                                        source: @image-url("../icons/gauge.svg");
-                                        width: 10px;
-                                        height: 10px;
-                                        colorize: Theme.warning;
-                                    }
-                                }
-
-                                Text {
-                                    text: @tr("Limit {0}", root.down-limit);
-                                    color: Theme.warning;
-                                    font-size: 10px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-
-                        if !root.is-throttled: VerticalLayout {
-                            alignment: center;
-                            Image {
-                                source: @image-url("../icons/gauge.svg");
-                                width: 11px;
-                                height: 11px;
-                                colorize: speed-touch.has-hover ? Theme.accent : Theme.text-3;
-                            }
-                        }
-                    }
-
-                    speed-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.toggle-throttle-menu(); }
-                    }
+                SpeedTriggerPill {
+                    arrow: "↓";
+                    speed-text: root.down-speed;
+                    limit-value: root.down-limit;
+                    active: root.throttle-menu-open && !root.throttle-is-upload;
+                    clicked => { root.toggle-throttle-menu(false); }
                 }
             }
 
-            Text {
-                text: "↑ " + up-speed;
-                color: Theme.text-2;
-                font-size: Theme.fs-xs;
-                font-weight: 500;
-                vertical-alignment: center;
+            VerticalLayout {
+                alignment: center;
+                SpeedTriggerPill {
+                    arrow: "↑";
+                    speed-text: root.up-speed;
+                    limit-value: root.up-limit;
+                    active: root.throttle-menu-open && root.throttle-is-upload;
+                    clicked => { root.toggle-throttle-menu(true); }
+                }
             }
 
             if active-count > 0: Text {

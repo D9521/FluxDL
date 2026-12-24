@@ -1,10 +1,10 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, TaskRowData } from "../theme.slint";
-import { TaskRow } from "../components/task_row.slint";
 import { FluxButton, FluxSegmented, ButtonVariant } from "../components/controls.slint";
+import { TaskRow } from "../components/task_row.slint";
 
 component FilterPill inherits Rectangle {
-    in property <string> label;
+    in property <string> label: "";
     in property <int> count: 0;
     in property <bool> active: false;
     in property <bool> danger: false;
@@ -12,15 +12,12 @@ component FilterPill inherits Rectangle {
 
     height: 26px;
     border-radius: 13px;
-    border-width: 1px;
-    border-color: active
-        ? (danger ? Theme.danger : Theme.accent)
-        : (touch.has-hover ? Theme.border-strong : Theme.border);
     background: active
         ? (danger ? Theme.danger-soft : Theme.accent-soft)
-        : (touch.has-hover ? Theme.surface-hover : Theme.surface);
+        : (touch.has-hover ? Theme.surface-hover : transparent);
+    border-width: active ? 1px : 0px;
+    border-color: danger ? Theme.danger : Theme.accent;
     animate background { duration: Theme.anim; }
-    animate border-color { duration: Theme.anim; }
 
     HorizontalLayout {
         padding-left: 10px;
@@ -28,18 +25,22 @@ component FilterPill inherits Rectangle {
         spacing: 5px;
 
         Text {
-            text: label;
-            color: active ? (danger ? Theme.danger : Theme.accent) : Theme.text-2;
+            text: root.label;
+            color: active
+                ? (danger ? Theme.danger : Theme.accent)
+                : (danger ? Theme.danger : Theme.text-2);
             font-size: Theme.fs-xs;
             font-weight: active ? 600 : 500;
             vertical-alignment: center;
         }
 
-        if count > 0: Text {
-            text: count;
-            color: active ? (danger ? Theme.danger : Theme.accent) : Theme.text-3;
+        if root.count > 0: Text {
+            text: root.count;
+            color: active
+                ? (danger ? Theme.danger : Theme.accent)
+                : (danger ? Theme.danger : Theme.text-3);
             font-size: Theme.fs-xs;
-            font-weight: 600;
+            font-weight: 500;
             vertical-alignment: center;
         }
     }
@@ -58,27 +59,35 @@ export component DownloadsPage inherits Rectangle {
     in property <int> count-active: 0;
     in property <int> count-paused: 0;
     in property <int> count-failed: 0;
-    in-out property <int> status-filter: 0; // 0=all, 1=active, 2=paused, 3=error
-    in-out property <int> sort-by: 0; // 0=default, 1=progress, 2=speed, 3=size, 4=name
+    in property <int> selected-count: 0;
+    in-out property <int> status-filter: 0;
+    in-out property <int> sort-by: 0;
 
     callback status-filter-changed(int);
     callback sort-by-changed(int);
     callback pause(string);
     callback resume(string);
     callback retry(string);
-    callback prioritize(string);
-    callback copy-link(string);
     callback reveal-folder(string, string);
     callback show-details(TaskRowData);
     callback request-delete(string, string);
+    callback select-row(string, bool, bool);
+    callback open-context-menu(TaskRowData, length, length);
+    callback batch-resume();
+    callback batch-pause();
+    callback batch-delete();
+    callback clear-selection();
+    callback clear-filters();
     callback new-task();
+
+    in property <bool> compact-bar: false;
 
     background: Theme.bg;
 
     VerticalLayout {
-        // U5: Lightweight status filter pills + sort bar
+        // U7: Status filter pills & sort bar (stacks into 2 centered rows when narrow)
         if count-all > 0 || status-filter != 0: Rectangle {
-            height: 40px;
+            height: root.compact-bar ? 74px : 40px;
             background: Theme.bg;
 
             Rectangle {
@@ -89,7 +98,7 @@ export component DownloadsPage inherits Rectangle {
                 opacity: 0.6;
             }
 
-            HorizontalLayout {
+            if !root.compact-bar: HorizontalLayout {
                 padding-left: Theme.sp-5;
                 padding-right: Theme.sp-5;
                 spacing: Theme.sp-2;
@@ -168,7 +177,7 @@ export component DownloadsPage inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         FluxSegmented {
-                            width: 248px;
+                            width: 224px;
                             height: 26px;
                             options: [
                                 @tr("Default"),
@@ -180,6 +189,172 @@ export component DownloadsPage inherits Rectangle {
                             current <=> root.sort-by;
                             selected(idx) => { root.sort-by-changed(idx); }
                         }
+                    }
+                }
+            }
+
+            if root.compact-bar: VerticalLayout {
+                padding-left: Theme.sp-5;
+                padding-right: Theme.sp-5;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 6px;
+                    alignment: start;
+
+                    VerticalLayout {
+                        alignment: center;
+                        FilterPill {
+                            label: @tr("All");
+                            count: root.count-all;
+                            active: root.status-filter == 0;
+                            clicked => {
+                                root.status-filter = 0;
+                                root.status-filter-changed(0);
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        FilterPill {
+                            label: @tr("Downloading");
+                            count: root.count-active;
+                            active: root.status-filter == 1;
+                            clicked => {
+                                root.status-filter = 1;
+                                root.status-filter-changed(1);
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        FilterPill {
+                            label: @tr("Paused");
+                            count: root.count-paused;
+                            active: root.status-filter == 2;
+                            clicked => {
+                                root.status-filter = 2;
+                                root.status-filter-changed(2);
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        FilterPill {
+                            label: @tr("Failed");
+                            count: root.count-failed;
+                            active: root.status-filter == 3;
+                            danger: root.count-failed > 0;
+                            clicked => {
+                                root.status-filter = 3;
+                                root.status-filter-changed(3);
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 6px;
+                    alignment: start;
+
+                    Text {
+                        text: @tr("Sort");
+                        color: Theme.text-3;
+                        font-size: Theme.fs-xs;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        FluxSegmented {
+                            width: 224px;
+                            height: 26px;
+                            options: [
+                                @tr("Default"),
+                                @tr("Progress"),
+                                @tr("Speed"),
+                                @tr("Size"),
+                                @tr("Name"),
+                            ];
+                            current <=> root.sort-by;
+                            selected(idx) => { root.sort-by-changed(idx); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Contextual multi-select batch bar
+        if root.selected-count > 0: Rectangle {
+            height: 40px;
+            background: Theme.accent-soft;
+
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    padding-left: Theme.sp-5;
+                    padding-right: Theme.sp-5;
+                    spacing: Theme.sp-2;
+
+                    Text {
+                        text: @tr("{0} selected", root.selected-count);
+                        color: Theme.accent;
+                        font-size: Theme.fs-sm;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    FluxButton {
+                        text: @tr("Resume");
+                        icon: @image-url("../icons/play.svg");
+                        has-icon: true;
+                        variant: ButtonVariant.secondary;
+                        compact: true;
+                        enabled: root.backend-connected;
+                        clicked => { root.batch-resume(); }
+                    }
+
+                    FluxButton {
+                        text: @tr("Pause");
+                        icon: @image-url("../icons/pause.svg");
+                        has-icon: true;
+                        variant: ButtonVariant.secondary;
+                        compact: true;
+                        enabled: root.backend-connected;
+                        clicked => { root.batch-pause(); }
+                    }
+
+                    FluxButton {
+                        text: @tr("Delete");
+                        icon: @image-url("../icons/trash.svg");
+                        has-icon: true;
+                        variant: ButtonVariant.danger;
+                        compact: true;
+                        enabled: root.backend-connected;
+                        clicked => { root.batch-delete(); }
+                    }
+
+                    FluxButton {
+                        text: @tr("Clear");
+                        variant: ButtonVariant.ghost;
+                        compact: true;
+                        clicked => { root.clear-selection(); }
                     }
                 }
             }
@@ -215,8 +390,8 @@ export component DownloadsPage inherits Rectangle {
 
             Text {
                 text: is-filtered
-                    ? @tr("Try a different filter or search keyword.")
-                    : @tr("Add an HTTP/HTTPS URL, Magnet link, or .torrent file to begin.");
+                    ? @tr("Try a different search keyword or status filter.")
+                    : @tr("Click \"New Task\" or drag a .torrent file here to start downloading.");
                 color: Theme.text-2;
                 font-size: Theme.fs-md;
                 horizontal-alignment: center;
@@ -233,6 +408,17 @@ export component DownloadsPage inherits Rectangle {
                     variant: ButtonVariant.primary;
                     enabled: backend-connected;
                     clicked => { root.new-task(); }
+                }
+            }
+
+            if is-filtered: HorizontalLayout {
+                alignment: center;
+                padding-top: Theme.sp-2;
+
+                FluxButton {
+                    text: @tr("Clear Filters");
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.clear-filters(); }
                 }
             }
         }
@@ -252,11 +438,11 @@ export component DownloadsPage inherits Rectangle {
                     pause(gid) => { root.pause(gid); }
                     resume(gid) => { root.resume(gid); }
                     retry(gid) => { root.retry(gid); }
-                    prioritize(gid) => { root.prioritize(gid); }
-                    copy-link(uri) => { root.copy-link(uri); }
                     reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
                     show-details(t) => { root.show-details(t); }
                     request-delete(gid, name) => { root.request-delete(gid, name); }
+                    select-row(gid, ctrl, shift) => { root.select-row(gid, ctrl, shift); }
+                    open-context-menu(t, x, y) => { root.open-context-menu(t, x, y); }
                 }
             }
         }

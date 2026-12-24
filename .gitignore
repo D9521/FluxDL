@@ -1,2 +1,9 @@
 /target
 /dist
+*.pdb
+*.tmp
+*.bak
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

@@ -8,6 +8,8 @@ use notify::event::{MetadataKind, ModifyKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
+use super::split_parent_and_name;
+
 /// Default quiet period before coalesced file change notifications are emitted.
 pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(400);
 
@@ -19,20 +21,27 @@ pub struct ConfWatcher {
 /// Watches the parent directory of `conf` non-recursively and emits `()` when `conf`'s filename changes.
 ///
 /// Watching the parent directory avoids losing track of the file when editors save via temp-file + rename.
+///
+/// # Errors
+///
+/// Returns `notify::Error` if `conf` has no file name or the OS file watcher cannot be started.
 pub fn watch(conf: &Path, tx: UnboundedSender<()>) -> notify::Result<ConfWatcher> {
-    let Some(file_name) = conf.file_name() else {
+    let Some((parent, file_name)) = split_parent_and_name(conf) else {
         return Err(notify::Error::generic("conf path has no file name"));
-    };
-
-    let parent = match conf.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
     };
 
     let target_name = file_name.to_os_string();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(event) = res else {
-            return;
+        let event = match res {
+            Ok(event) => event,
+            Err(err) => {
+                // On watcher buffer overflow or transient OS error, trigger a defensive resync.
+                crate::logging::warn(&format!("aria2.conf watcher error: {err}"));
+                if tx.send(()).is_err() {
+                    // Receiver already closed during shutdown or config switch.
+                }
+                return;
+            }
         };
         if !is_relevant_event_kind(event.kind) {
             return;
@@ -41,8 +50,9 @@ pub fn watch(conf: &Path, tx: UnboundedSender<()>) -> notify::Result<ConfWatcher
             .paths
             .iter()
             .any(|p| path_matches_file_name(p, &target_name))
+            && tx.send(()).is_err()
         {
-            let _ = tx.send(());
+            // Receiver already closed during shutdown or config switch.
         }
     })?;
 
@@ -51,6 +61,7 @@ pub fn watch(conf: &Path, tx: UnboundedSender<()>) -> notify::Result<ConfWatcher
 }
 
 /// Coalesces bursts of notifications, emitting once after `dur` of inactivity following the last event.
+#[must_use]
 pub fn debounce(mut rx: UnboundedReceiver<()>, dur: Duration) -> UnboundedReceiver<()> {
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -61,19 +72,16 @@ pub fn debounce(mut rx: UnboundedReceiver<()>, dur: Duration) -> UnboundedReceiv
         loop {
             tokio::select! {
                 biased;
+                () = out_tx.closed() => break,
                 maybe_ev = rx.recv() => {
-                    match maybe_ev {
-                        Some(()) => {
-                            pending = true;
-                            timer.as_mut().reset(tokio::time::Instant::now() + dur);
+                    let Some(()) = maybe_ev else {
+                        if pending && out_tx.send(()).is_err() {
+                            // Receiver already closed during teardown.
                         }
-                        None => {
-                            if pending {
-                                let _ = out_tx.send(());
-                            }
-                            break;
-                        }
-                    }
+                        break;
+                    };
+                    pending = true;
+                    timer.as_mut().reset(tokio::time::Instant::now() + dur);
                 }
                 () = &mut timer, if pending => {
                     pending = false;
@@ -89,10 +97,13 @@ pub fn debounce(mut rx: UnboundedReceiver<()>, dur: Duration) -> UnboundedReceiv
 
 fn is_relevant_event_kind(kind: EventKind) -> bool {
     match kind {
-        EventKind::Access(_) => false,
-        EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime)) => false,
-        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any => true,
-        EventKind::Other => false,
+        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any => {
+            !matches!(
+                kind,
+                EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime))
+            )
+        }
+        EventKind::Access(_) | EventKind::Other => false,
     }
 }
 
@@ -102,6 +113,12 @@ fn path_matches_file_name(path: &Path, expected: &OsStr) -> bool {
     };
     #[cfg(windows)]
     {
+        if let (Some(a), Some(e)) = (actual.to_str(), expected.to_str())
+            && a.is_ascii()
+            && e.is_ascii()
+        {
+            return a.eq_ignore_ascii_case(e);
+        }
         actual.to_string_lossy().to_lowercase() == expected.to_string_lossy().to_lowercase()
     }
     #[cfg(not(windows))]

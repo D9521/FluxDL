@@ -15,13 +15,13 @@ pub enum Eol {
 impl Eol {
     fn as_str(self) -> &'static str {
         match self {
-            Eol::Lf => "\n",
-            Eol::CrLf => "\r\n",
+            Self::Lf => "\n",
+            Self::CrLf => "\r\n",
         }
     }
 
     fn platform_default() -> Self {
-        if cfg!(windows) { Eol::CrLf } else { Eol::Lf }
+        if cfg!(windows) { Self::CrLf } else { Self::Lf }
     }
 }
 
@@ -60,8 +60,8 @@ pub enum PatchError {
 impl fmt::Display for PatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PatchError::InvalidKey => f.write_str("invalid aria2 option key"),
-            PatchError::InvalidValue => f.write_str("invalid aria2 option value"),
+            Self::InvalidKey => f.write_str("invalid aria2 option key"),
+            Self::InvalidValue => f.write_str("invalid aria2 option value"),
         }
     }
 }
@@ -97,13 +97,13 @@ pub struct ConfDocument {
     lines: Vec<StoredLine>,
     eol: Eol,
     bom: bool,
-    trailing_newline: bool,
 }
 
 impl ConfDocument {
     /// Parses `aria2.conf` text without failing.
     ///
     /// Unmodified documents always round-trip byte-identically via [`ConfDocument::render`].
+    #[must_use]
     pub fn parse(text: &str) -> Self {
         let (bom, body) = match text.strip_prefix('\u{FEFF}') {
             Some(stripped) => (true, stripped),
@@ -112,7 +112,6 @@ impl ConfDocument {
 
         let mut lines = Vec::new();
         let mut first_eol = None;
-        let mut trailing_newline = false;
 
         if !body.is_empty() {
             let mut start = 0usize;
@@ -140,9 +139,6 @@ impl ConfDocument {
                     line: parse_line(raw),
                     eol: None,
                 });
-                trailing_newline = false;
-            } else {
-                trailing_newline = true;
             }
         }
 
@@ -150,11 +146,11 @@ impl ConfDocument {
             lines,
             eol: first_eol.unwrap_or_else(Eol::platform_default),
             bom,
-            trailing_newline,
         }
     }
 
     /// Renders the document back to text, preserving untouched lines, BOM, EOLs, and trailing newline state.
+    #[must_use]
     pub fn render(&self) -> String {
         let mut out = String::new();
         if self.bom {
@@ -170,29 +166,32 @@ impl ConfDocument {
     }
 
     /// Returns the effective (last) value for `key`, if present.
+    #[must_use]
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.lines
-            .iter()
-            .rev()
-            .find_map(|stored| match &stored.line {
-                Line::Entry { key: k, value, .. } if k == key => Some(value.as_str()),
-                _ => None,
-            })
+        self.get_with_line(key).map(|(value, _)| value)
     }
 
-    /// Returns the 1-based line number of the effective (last) entry for `key`, if present.
-    pub fn line_of(&self, key: &str) -> Option<usize> {
+    /// Returns the effective (last) value and 1-based line number for `key`, if present.
+    #[must_use]
+    pub fn get_with_line(&self, key: &str) -> Option<(&str, usize)> {
         self.lines
             .iter()
             .enumerate()
             .rev()
             .find_map(|(idx, stored)| match &stored.line {
-                Line::Entry { key: k, .. } if k == key => Some(idx + 1),
+                Line::Entry { key: k, value, .. } if k == key => Some((value.as_str(), idx + 1)),
                 _ => None,
             })
     }
 
+    /// Returns the 1-based line number of the effective (last) entry for `key`, if present.
+    #[must_use]
+    pub fn line_of(&self, key: &str) -> Option<usize> {
+        self.get_with_line(key).map(|(_, line)| line)
+    }
+
     /// Returns a map of all effective key/value pairs (later duplicates override earlier ones).
+    #[must_use]
     pub fn effective(&self) -> BTreeMap<String, String> {
         let mut map = BTreeMap::new();
         for stored in &self.lines {
@@ -204,6 +203,7 @@ impl ConfDocument {
     }
 
     /// Returns all line-level syntax issues in line order.
+    #[must_use]
     pub fn issues(&self) -> Vec<ParseIssue> {
         self.lines
             .iter()
@@ -219,6 +219,14 @@ impl ConfDocument {
     }
 
     /// Updates, uncomments, or appends `key=value` losslessly.
+    ///
+    /// Leading and trailing whitespace on `value` is trimmed to match aria2 `OptionParser`
+    /// round-trip semantics.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PatchError::InvalidKey`] or [`PatchError::InvalidValue`] if `key` or `value`
+    /// is invalid.
     pub fn set(&mut self, key: &str, value: &str) -> Result<PatchOutcome, PatchError> {
         if !is_valid_key(key) {
             return Err(PatchError::InvalidKey);
@@ -226,33 +234,79 @@ impl ConfDocument {
         if !is_valid_value(value) {
             return Err(PatchError::InvalidValue);
         }
+        let value = value.trim();
 
-        // 1. Patch the last effective entry so aria2 "last wins" semantics stay intact.
-        if let Some(stored) = self
+        if let Some(outcome) = self.try_update_existing(key, value) {
+            return Ok(outcome);
+        }
+        if self.try_uncomment_option(key, value) {
+            return Ok(PatchOutcome::Uncommented);
+        }
+
+        self.append_managed_entry(key, value);
+        Ok(PatchOutcome::Appended)
+    }
+
+    /// Comments out every active entry for `key`, returning whether any line changed.
+    pub fn unset(&mut self, key: &str) -> bool {
+        let mut changed = false;
+        for stored in &mut self.lines {
+            if let Line::Entry { raw, key: k, .. } = &stored.line
+                && k == key
+            {
+                stored.line = Line::Comment(format!("#{raw}"));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Comments out every active entry for `key` while scrubbing its value (`#<key>=`),
+    /// preventing revoked secrets from remaining in plaintext on disk.
+    pub fn unset_scrubbed(&mut self, key: &str) -> bool {
+        let mut changed = false;
+        for stored in &mut self.lines {
+            if let Line::Entry { key: k, .. } = &stored.line
+                && k == key
+            {
+                stored.line = Line::Comment(format!("#{key}="));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn try_update_existing(&mut self, key: &str, value: &str) -> Option<PatchOutcome> {
+        let stored = self
             .lines
             .iter_mut()
             .rev()
-            .find(|stored| matches!(&stored.line, Line::Entry { key: k, .. } if k == key))
-            && let Line::Entry {
-                raw,
-                value: existing,
-                value_start,
-                ..
-            } = &mut stored.line
-        {
-            if existing == value {
-                return Ok(PatchOutcome::Unchanged);
-            }
-            let mut patched = String::with_capacity(*value_start + value.len());
-            patched.push_str(&raw[..*value_start]);
-            patched.push_str(value);
-            *raw = patched;
-            *existing = value.to_string();
-            return Ok(PatchOutcome::Updated);
+            .find(|stored| matches!(&stored.line, Line::Entry { key: k, .. } if k == key))?;
+        let Line::Entry {
+            raw,
+            value: existing,
+            value_start,
+            ..
+        } = &mut stored.line
+        else {
+            return None;
+        };
+
+        if existing == value {
+            return Some(PatchOutcome::Unchanged);
         }
 
-        // 2. Otherwise uncomment the last `# key = ...` line with an exact key match.
-        if let Some(stored) = self
+        let prefix = raw.get(..*value_start).unwrap_or("");
+        let mut patched = String::with_capacity(prefix.len() + value.len());
+        patched.push_str(prefix);
+        patched.push_str(value);
+        *raw = patched;
+        *existing = value.to_string();
+        Some(PatchOutcome::Updated)
+    }
+
+    fn try_uncomment_option(&mut self, key: &str, value: &str) -> bool {
+        let Some(stored) = self
             .lines
             .iter_mut()
             .rev()
@@ -260,18 +314,15 @@ impl ConfDocument {
                 Line::Comment(raw) => is_commented_option(raw, key),
                 _ => false,
             })
-        {
-            let new_raw = format!("{key}={value}");
-            stored.line = Line::Entry {
-                raw: new_raw,
-                key: key.to_string(),
-                value: value.to_string(),
-                value_start: key.len() + 1,
-            };
-            return Ok(PatchOutcome::Uncommented);
-        }
+        else {
+            return false;
+        };
 
-        // 3. Otherwise append to the end of the file, creating the managed block header once.
+        stored.line = Line::new_entry(key, value);
+        true
+    }
+
+    fn append_managed_entry(&mut self, key: &str, value: &str) {
         self.ensure_trailing_newline();
 
         let has_marker = self.lines.iter().any(|stored| match &stored.line {
@@ -296,51 +347,37 @@ impl ConfDocument {
             });
         }
 
-        let new_raw = format!("{key}={value}");
         self.lines.push(StoredLine {
-            line: Line::Entry {
-                raw: new_raw,
-                key: key.to_string(),
-                value: value.to_string(),
-                value_start: key.len() + 1,
-            },
+            line: Line::new_entry(key, value),
             eol: Some(self.eol),
         });
-        self.trailing_newline = true;
-
-        Ok(PatchOutcome::Appended)
-    }
-
-    /// Comments out every active entry for `key`, returning whether any line changed.
-    pub fn unset(&mut self, key: &str) -> bool {
-        let mut changed = false;
-        for stored in &mut self.lines {
-            if let Line::Entry { raw, key: k, .. } = &stored.line
-                && k == key
-            {
-                stored.line = Line::Comment(format!("#{raw}"));
-                changed = true;
-            }
-        }
-        changed
     }
 
     fn ensure_trailing_newline(&mut self) {
-        if !self.trailing_newline
-            && let Some(last) = self.lines.last_mut()
+        if let Some(last) = self.lines.last_mut()
             && last.eol.is_none()
         {
             last.eol = Some(self.eol);
-            self.trailing_newline = true;
         }
     }
 }
 
 impl Line {
+    fn new_entry(key: &str, value: &str) -> Self {
+        Self::Entry {
+            raw: format!("{key}={value}"),
+            key: key.to_string(),
+            value: value.to_string(),
+            value_start: key.len() + 1,
+        }
+    }
+
     fn as_raw(&self) -> &str {
         match self {
-            Line::Blank(raw) | Line::Comment(raw) | Line::Invalid { raw, .. } => raw,
-            Line::Entry { raw, .. } => raw,
+            Self::Blank(raw)
+            | Self::Comment(raw)
+            | Self::Invalid { raw, .. }
+            | Self::Entry { raw, .. } => raw,
         }
     }
 }
@@ -360,14 +397,14 @@ fn parse_line(raw: &str) -> Line {
         };
     }
 
-    let Some(eq_idx) = raw.find('=') else {
+    let Some((key_raw, after_eq)) = raw.split_once('=') else {
         return Line::Invalid {
             raw: raw.to_string(),
             kind: IssueKind::MissingEquals,
         };
     };
 
-    let key = raw[..eq_idx].trim();
+    let key = key_raw.trim();
     if key.is_empty() {
         return Line::Invalid {
             raw: raw.to_string(),
@@ -375,10 +412,9 @@ fn parse_line(raw: &str) -> Line {
         };
     }
 
-    let after_eq = &raw[eq_idx + 1..];
     let trimmed_start = after_eq.trim_start();
     let leading_ws = after_eq.len() - trimmed_start.len();
-    let value_start = eq_idx + 1 + leading_ws;
+    let value_start = key_raw.len() + 1 + leading_ws;
     let value = trimmed_start.trim_end();
 
     Line::Entry {
@@ -572,7 +608,19 @@ split=16
         let doc = ConfDocument::parse(input);
         assert_eq!(doc.get("dir"), Some("D:\\下載\\#temp=1"));
         assert_eq!(doc.get("header"), Some("X-Test: a=b#c"));
-        assert!(doc.issues().is_empty());
+        assert_eq!(doc.issues(), Vec::new());
+    }
+
+    #[test]
+    fn set_trims_surrounding_whitespace_for_aria2_round_trip_consistency() {
+        let mut doc = ConfDocument::parse("rpc-secret=old\n");
+        assert_eq!(
+            doc.set("rpc-secret", "  mytoken  "),
+            Ok(PatchOutcome::Updated)
+        );
+        assert_eq!(doc.get("rpc-secret"), Some("mytoken"));
+        let reparsed = ConfDocument::parse(&doc.render());
+        assert_eq!(reparsed.get("rpc-secret"), Some("mytoken"));
     }
 
     #[test]

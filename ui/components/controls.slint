@@ -18,8 +18,9 @@ export component FluxButton inherits Rectangle {
 
     height: compact ? 28px : 32px;
     border-radius: Theme.radius-sm;
-    border-width: variant == ButtonVariant.secondary ? 1px : 0px;
-    border-color: touch.has-hover && enabled ? Theme.border-strong : Theme.border;
+    border-width: focus-scope.has-focus ? 2px : (variant == ButtonVariant.secondary ? 1px : 0px);
+    border-color: focus-scope.has-focus ? Theme.accent
+        : (touch.has-hover && enabled ? Theme.border-strong : Theme.border);
     background: !enabled ? (variant == ButtonVariant.primary || variant == ButtonVariant.danger
             ? Theme.progress-track : transparent)
         : variant == ButtonVariant.primary ? (touch.pressed ? Theme.accent : (touch.has-hover ? Theme.accent-hover : Theme.accent))
@@ -27,6 +28,15 @@ export component FluxButton inherits Rectangle {
         : variant == ButtonVariant.ghost ? (touch.pressed ? Theme.surface-pressed : (touch.has-hover ? Theme.surface-hover : transparent))
         : (touch.pressed ? Theme.surface-pressed : (touch.has-hover ? Theme.surface-hover : Theme.surface));
     opacity: enabled ? 1.0 : 0.55;
+
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
 
     animate background { duration: Theme.anim; }
     animate border-color { duration: Theme.anim; }
@@ -60,6 +70,17 @@ export component FluxButton inherits Rectangle {
         }
     }
 
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
@@ -71,16 +92,28 @@ export component FluxIconButton inherits Rectangle {
     in property <image> icon;
     in property <bool> danger: false;
     in property <bool> enabled: true;
+    in property <string> tooltip: "";
     out property <bool> has-hover: touch.has-hover;
     callback clicked();
 
     width: 28px;
     height: 28px;
     border-radius: Theme.radius-sm;
+    border-width: focus-scope.has-focus ? 1px : 0px;
+    border-color: Theme.accent;
     background: !enabled ? transparent
         : touch.pressed ? Theme.surface-pressed
         : touch.has-hover ? (danger ? Theme.danger-soft : Theme.surface-hover)
         : transparent;
+
+    accessible-role: AccessibleRole.button;
+    accessible-label: root.tooltip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
 
     animate background { duration: Theme.anim; }
 
@@ -93,10 +126,43 @@ export component FluxIconButton inherits Rectangle {
             : Theme.text-2;
     }
 
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
+    }
+
+    // Render optional tooltip to the left of the icon button so it sits above prior siblings
+    // in paint order and never clips off right window edges or clipped horizontal bars.
+    if root.tooltip != "" && root.enabled && (touch.has-hover || focus-scope.has-focus): Rectangle {
+        x: -self.width - 6px;
+        y: (parent.height - self.height) / 2;
+        height: 22px;
+        border-radius: 4px;
+        background: Theme.toast-bg;
+
+        HorizontalLayout {
+            padding-left: 7px;
+            padding-right: 7px;
+
+            Text {
+                text: root.tooltip;
+                color: Theme.toast-text;
+                font-size: Theme.fs-xs;
+                vertical-alignment: center;
+            }
+        }
     }
 }
 
@@ -160,7 +226,7 @@ export component FluxNumberStepper inherits Rectangle {
     in property <int> step: 1;
     callback changed-value(int);
 
-    width: 116px;
+    width: 124px;
     height: 30px;
     border-radius: Theme.radius-sm;
     border-width: 1px;
@@ -273,6 +339,14 @@ export component FluxCheckbox inherits Rectangle {
     height: 24px;
     background: transparent;
 
+    accessible-role: AccessibleRole.checkbox;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+    accessible-action-default => {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+
     HorizontalLayout {
         spacing: Theme.sp-2;
         alignment: start;
@@ -283,8 +357,9 @@ export component FluxCheckbox inherits Rectangle {
                 width: 16px;
                 height: 16px;
                 border-radius: 4px;
-                border-width: 1px;
-                border-color: checked ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
+                border-width: focus-scope.has-focus ? 2px : 1px;
+                border-color: (checked || focus-scope.has-focus) ? Theme.accent
+                    : (touch.has-hover ? Theme.border-strong : Theme.border);
                 background: checked ? Theme.accent : Theme.input-bg;
                 animate background { duration: Theme.anim; }
                 animate border-color { duration: Theme.anim; }
@@ -300,11 +375,22 @@ export component FluxCheckbox inherits Rectangle {
             }
         }
 
-        Text {
+        if label != "": Text {
             text: label;
             color: Theme.text;
             font-size: Theme.fs-md;
             vertical-alignment: center;
+        }
+    }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if event.text == " " {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            reject
         }
     }
 
@@ -325,10 +411,20 @@ export component FluxSwitch inherits Rectangle {
     width: 38px;
     height: 22px;
     border-radius: 11px;
-    border-width: 1px;
-    border-color: checked ? Theme.accent : Theme.border-strong;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: (checked || focus-scope.has-focus) ? Theme.accent : Theme.border-strong;
     background: checked ? Theme.accent : Theme.progress-track;
     opacity: enabled ? 1.0 : 0.55;
+
+    accessible-role: AccessibleRole.switch;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
 
     animate background { duration: Theme.anim; }
     animate border-color { duration: Theme.anim; }
@@ -344,6 +440,18 @@ export component FluxSwitch inherits Rectangle {
         animate x { duration: Theme.anim; easing: ease-out; }
     }
 
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            reject
+        }
+    }
+
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
@@ -354,193 +462,48 @@ export component FluxSwitch inherits Rectangle {
     }
 }
 
-export component FluxSegmented2 inherits Rectangle {
-    in property <string> option-0;
-    in property <string> option-1;
-    in-out property <int> current: 0;
-    callback selected(int);
-
-    height: 30px;
-    border-radius: Theme.radius-sm;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: Theme.sidebar;
-
-    HorizontalLayout {
-        padding: 2px;
-        spacing: 2px;
-
-        seg0 := Rectangle {
-            horizontal-stretch: 1;
-            border-radius: 4px;
-            background: current == 0 ? Theme.surface : (t0.has-hover ? Theme.surface-hover : transparent);
-            border-width: current == 0 ? 1px : 0px;
-            border-color: Theme.border;
-            animate background { duration: Theme.anim; }
-
-            Text {
-                text: option-0;
-                color: current == 0 ? Theme.text : Theme.text-2;
-                font-size: Theme.fs-sm;
-                font-weight: current == 0 ? 600 : 400;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-
-            t0 := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    if root.current != 0 {
-                        root.current = 0;
-                        root.selected(0);
-                    }
-                }
-            }
-        }
-
-        seg1 := Rectangle {
-            horizontal-stretch: 1;
-            border-radius: 4px;
-            background: current == 1 ? Theme.surface : (t1.has-hover ? Theme.surface-hover : transparent);
-            border-width: current == 1 ? 1px : 0px;
-            border-color: Theme.border;
-            animate background { duration: Theme.anim; }
-
-            Text {
-                text: option-1;
-                color: current == 1 ? Theme.text : Theme.text-2;
-                font-size: Theme.fs-sm;
-                font-weight: current == 1 ? 600 : 400;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-
-            t1 := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    if root.current != 1 {
-                        root.current = 1;
-                        root.selected(1);
-                    }
-                }
-            }
-        }
-    }
-}
-
-export component FluxSegmented3 inherits Rectangle {
-    in property <string> option-0;
-    in property <string> option-1;
-    in property <string> option-2;
-    in-out property <int> current: 0;
-    callback selected(int);
-
-    height: 30px;
-    border-radius: Theme.radius-sm;
-    border-width: 1px;
-    border-color: Theme.border;
-    background: Theme.sidebar;
-
-    HorizontalLayout {
-        padding: 2px;
-        spacing: 2px;
-
-        Rectangle {
-            horizontal-stretch: 1;
-            border-radius: 4px;
-            background: current == 0 ? Theme.surface : (t0.has-hover ? Theme.surface-hover : transparent);
-            border-width: current == 0 ? 1px : 0px;
-            border-color: Theme.border;
-            animate background { duration: Theme.anim; }
-
-            Text {
-                text: option-0;
-                color: current == 0 ? Theme.text : Theme.text-2;
-                font-size: Theme.fs-sm;
-                font-weight: current == 0 ? 600 : 400;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-
-            t0 := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    if root.current != 0 {
-                        root.current = 0;
-                        root.selected(0);
-                    }
-                }
-            }
-        }
-
-        Rectangle {
-            horizontal-stretch: 1;
-            border-radius: 4px;
-            background: current == 1 ? Theme.surface : (t1.has-hover ? Theme.surface-hover : transparent);
-            border-width: current == 1 ? 1px : 0px;
-            border-color: Theme.border;
-            animate background { duration: Theme.anim; }
-
-            Text {
-                text: option-1;
-                color: current == 1 ? Theme.text : Theme.text-2;
-                font-size: Theme.fs-sm;
-                font-weight: current == 1 ? 600 : 400;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-
-            t1 := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    if root.current != 1 {
-                        root.current = 1;
-                        root.selected(1);
-                    }
-                }
-            }
-        }
-
-        Rectangle {
-            horizontal-stretch: 1;
-            border-radius: 4px;
-            background: current == 2 ? Theme.surface : (t2.has-hover ? Theme.surface-hover : transparent);
-            border-width: current == 2 ? 1px : 0px;
-            border-color: Theme.border;
-            animate background { duration: Theme.anim; }
-
-            Text {
-                text: option-2;
-                color: current == 2 ? Theme.text : Theme.text-2;
-                font-size: Theme.fs-sm;
-                font-weight: current == 2 ? 600 : 400;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-
-            t2 := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    if root.current != 2 {
-                        root.current = 2;
-                        root.selected(2);
-                    }
-                }
-            }
-        }
-    }
-}
-
 export component FluxSegmented inherits Rectangle {
     in property <[string]> options: [];
     in-out property <int> current: 0;
+    in property <length> font-size: Theme.fs-xs;
     callback selected(int);
 
     height: 30px;
     border-radius: Theme.radius-sm;
     border-width: 1px;
-    border-color: Theme.border;
+    border-color: focus-scope.has-focus ? Theme.accent : Theme.border;
     background: Theme.sidebar;
+    animate border-color { duration: Theme.anim; }
+
+    accessible-role: AccessibleRole.groupbox;
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if root.options.length <= 0 {
+                return reject;
+            }
+            if event.text == Key.LeftArrow {
+                if root.current > 0 {
+                    root.current -= 1;
+                    root.selected(root.current);
+                }
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                if root.current + 1 < root.options.length {
+                    root.current += 1;
+                    root.selected(root.current);
+                }
+                return accept;
+            }
+            if event.text == " " || event.text == Key.Return {
+                root.current = Math.mod(root.current + 1, root.options.length);
+                root.selected(root.current);
+                return accept;
+            }
+            reject
+        }
+    }
 
     HorizontalLayout {
         padding: 2px;
@@ -554,10 +517,23 @@ export component FluxSegmented inherits Rectangle {
             border-color: Theme.border;
             animate background { duration: Theme.anim; }
 
+            accessible-role: AccessibleRole.radio-button;
+            accessible-label: opt;
+            accessible-checked: root.current == idx;
+            accessible-action-default => {
+                if root.current != idx {
+                    root.current = idx;
+                    root.selected(idx);
+                }
+            }
+
             Text {
+                x: 6px;
+                width: parent.width - 12px;
+                height: parent.height;
                 text: opt;
                 color: root.current == idx ? Theme.text : Theme.text-2;
-                font-size: Theme.fs-xs;
+                font-size: root.font-size;
                 font-weight: root.current == idx ? 600 : 400;
                 horizontal-alignment: center;
                 vertical-alignment: center;

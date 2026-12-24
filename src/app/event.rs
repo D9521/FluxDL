@@ -207,6 +207,7 @@ pub enum Notice {
     FileSelectionEmpty,
     FileNotFound,
     SpeedLimitChanged { limit: String },
+    UploadSpeedLimitChanged { limit: String },
     BrowserRpcConfigured,
     TrackersUpdating,
     TrackersUpdated { count: usize },

@@ -5,70 +5,92 @@ export component ConfirmDeleteDialog inherits Rectangle {
     in-out property <bool> open: false;
     in property <string> task-gid: "";
     in property <string> task-name: "";
+    in property <int> batch-count: 0;
     in-out property <bool> delete-files: false;
 
     callback confirm(string, bool);
 
-    background: Theme.scrim;
-
-    TouchArea {
-        clicked => { root.open = false; }
+    init => {
+        dialog-focus.focus();
     }
 
-    Rectangle {
-        width: 420px;
-        height: 204px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: Theme.radius-lg;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.surface;
+    function confirm-and-close() {
+        root.confirm(root.task-gid, root.delete-files);
+        root.delete-files = false;
+        root.open = false;
+    }
 
-        TouchArea {}
+    background: Theme.scrim;
 
-        VerticalLayout {
-            padding: Theme.sp-5;
-            spacing: Theme.sp-3;
-
-            Text {
-                text: @tr("Delete Task");
-                color: Theme.text;
-                font-size: Theme.fs-lg;
-                font-weight: 600;
+    dialog-focus := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(event) => {
+            if event.text == Key.Return {
+                root.confirm-and-close();
+                return accept;
             }
+            reject
+        }
 
-            Text {
-                text: @tr("Are you sure you want to delete \"{0}\"?", task-name);
-                color: Theme.text-2;
-                font-size: Theme.fs-md;
-                wrap: word-wrap;
-            }
+        TouchArea {
+            clicked => { root.open = false; }
+        }
 
-            FluxCheckbox {
-                checked <=> root.delete-files;
-                label: @tr("Also delete local files");
-            }
+        Rectangle {
+            width: 420px;
+            height: clamp(delete-content.preferred-height, 196px, 340px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
 
-            Rectangle { vertical-stretch: 1; }
+            TouchArea {}
 
-            HorizontalLayout {
-                spacing: Theme.sp-2;
-                alignment: end;
+            delete-content := VerticalLayout {
+                padding: Theme.sp-5;
+                spacing: Theme.sp-3;
 
-                FluxButton {
-                    text: @tr("Cancel");
-                    variant: ButtonVariant.secondary;
-                    clicked => { root.open = false; }
+                Text {
+                    text: root.batch-count > 1
+                        ? @tr("Delete {0} Tasks", root.batch-count)
+                        : @tr("Delete Task");
+                    color: Theme.text;
+                    font-size: Theme.fs-lg;
+                    font-weight: 600;
                 }
 
-                FluxButton {
-                    text: @tr("Delete");
-                    variant: ButtonVariant.danger;
-                    clicked => {
-                        root.confirm(root.task-gid, root.delete-files);
-                        root.delete-files = false;
-                        root.open = false;
+                Text {
+                    text: root.batch-count > 1
+                        ? @tr("Are you sure you want to delete {0} selected tasks?", root.batch-count)
+                        : @tr("Are you sure you want to delete \"{0}\"?", task-name);
+                    color: Theme.text-2;
+                    font-size: Theme.fs-md;
+                    wrap: word-wrap;
+                }
+
+                FluxCheckbox {
+                    checked <=> root.delete-files;
+                    label: @tr("Also delete local files");
+                }
+
+                HorizontalLayout {
+                    padding-top: Theme.sp-2;
+                    spacing: Theme.sp-2;
+                    alignment: end;
+
+                    FluxButton {
+                        text: @tr("Cancel");
+                        variant: ButtonVariant.secondary;
+                        clicked => { root.open = false; }
+                    }
+
+                    FluxButton {
+                        text: @tr("Delete");
+                        variant: ButtonVariant.danger;
+                        clicked => { root.confirm-and-close(); }
                     }
                 }
             }
@@ -81,60 +103,77 @@ export component ConfirmClearCompletedDialog inherits Rectangle {
     in property <int> count: 0;
     callback confirm();
 
-    background: Theme.scrim;
-
-    TouchArea {
-        clicked => { root.open = false; }
+    init => {
+        dialog-focus.focus();
     }
 
-    Rectangle {
-        width: 420px;
-        height: 176px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: Theme.radius-lg;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.surface;
+    function confirm-and-close() {
+        root.confirm();
+        root.open = false;
+    }
 
-        TouchArea {}
+    background: Theme.scrim;
 
-        VerticalLayout {
-            padding: Theme.sp-5;
-            spacing: Theme.sp-3;
-
-            Text {
-                text: @tr("Clear Completed History");
-                color: Theme.text;
-                font-size: Theme.fs-lg;
-                font-weight: 600;
+    dialog-focus := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(event) => {
+            if event.text == Key.Return {
+                root.confirm-and-close();
+                return accept;
             }
+            reject
+        }
 
-            Text {
-                text: @tr("Remove all {0} completed records from the list? Local downloaded files will NOT be deleted.", count);
-                color: Theme.text-2;
-                font-size: Theme.fs-md;
-                wrap: word-wrap;
-            }
+        TouchArea {
+            clicked => { root.open = false; }
+        }
 
-            Rectangle { vertical-stretch: 1; }
+        Rectangle {
+            width: 420px;
+            height: clamp(clear-content.preferred-height, 176px, 280px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
 
-            HorizontalLayout {
-                spacing: Theme.sp-2;
-                alignment: end;
+            TouchArea {}
 
-                FluxButton {
-                    text: @tr("Cancel");
-                    variant: ButtonVariant.secondary;
-                    clicked => { root.open = false; }
+            clear-content := VerticalLayout {
+                padding: Theme.sp-5;
+                spacing: Theme.sp-3;
+
+                Text {
+                    text: @tr("Clear Completed History");
+                    color: Theme.text;
+                    font-size: Theme.fs-lg;
+                    font-weight: 600;
                 }
 
-                FluxButton {
-                    text: @tr("Clear All");
-                    variant: ButtonVariant.primary;
-                    clicked => {
-                        root.confirm();
-                        root.open = false;
+                Text {
+                    text: @tr("Remove all {0} completed records from the list? Local downloaded files will NOT be deleted.", count);
+                    color: Theme.text-2;
+                    font-size: Theme.fs-md;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    padding-top: Theme.sp-2;
+                    spacing: Theme.sp-2;
+                    alignment: end;
+
+                    FluxButton {
+                        text: @tr("Cancel");
+                        variant: ButtonVariant.secondary;
+                        clicked => { root.open = false; }
+                    }
+
+                    FluxButton {
+                        text: @tr("Clear All");
+                        variant: ButtonVariant.primary;
+                        clicked => { root.confirm-and-close(); }
                     }
                 }
             }

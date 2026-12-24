@@ -16,6 +16,7 @@ pub enum TaskStatusFilter {
 }
 
 impl TaskStatusFilter {
+    #[must_use]
     pub fn from_index(idx: i32) -> Self {
         match idx {
             1 => Self::Active,
@@ -25,6 +26,7 @@ impl TaskStatusFilter {
         }
     }
 
+    #[must_use]
     pub fn to_index(self) -> i32 {
         match self {
             Self::All => 0,
@@ -47,6 +49,7 @@ pub enum TaskSortBy {
 }
 
 impl TaskSortBy {
+    #[must_use]
     pub fn from_index(idx: i32) -> Self {
         match idx {
             1 => Self::Progress,
@@ -57,6 +60,7 @@ impl TaskSortBy {
         }
     }
 
+    #[must_use]
     pub fn to_index(self) -> i32 {
         match self {
             Self::Default => 0,
@@ -64,6 +68,44 @@ impl TaskSortBy {
             Self::Speed => 2,
             Self::Size => 3,
             Self::Name => 4,
+        }
+    }
+}
+
+/// Sort order for the Completed task list (reusing [`TaskSortBy`] comparators).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompletedSortBy {
+    #[default]
+    Default,
+    Size,
+    Name,
+}
+
+impl CompletedSortBy {
+    #[must_use]
+    pub fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::Size,
+            2 => Self::Name,
+            _ => Self::Default,
+        }
+    }
+
+    #[must_use]
+    pub fn to_index(self) -> i32 {
+        match self {
+            Self::Default => 0,
+            Self::Size => 1,
+            Self::Name => 2,
+        }
+    }
+
+    #[must_use]
+    pub fn to_task_sort(self) -> TaskSortBy {
+        match self {
+            Self::Default => TaskSortBy::Default,
+            Self::Size => TaskSortBy::Size,
+            Self::Name => TaskSortBy::Name,
         }
     }
 }
@@ -78,6 +120,7 @@ pub struct DownloadStatusCounts {
 }
 
 /// Counts tasks in each Downloads status bucket.
+#[must_use]
 pub fn count_download_statuses(tasks: &[TaskView]) -> DownloadStatusCounts {
     let mut counts = DownloadStatusCounts {
         all: tasks.len(),
@@ -95,6 +138,7 @@ pub fn count_download_statuses(tasks: &[TaskView]) -> DownloadStatusCounts {
 }
 
 /// Filters tasks by case-insensitive name substring.
+#[must_use]
 pub fn filter_by_query(tasks: &[TaskView], query: &str) -> Vec<TaskView> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -107,7 +151,20 @@ pub fn filter_by_query(tasks: &[TaskView], query: &str) -> Vec<TaskView> {
         .collect()
 }
 
+/// Filters and sorts the Completed list by search query and sort order.
+#[must_use]
+pub fn filter_and_sort_completed(
+    tasks: &[TaskView],
+    query: &str,
+    sort_by: CompletedSortBy,
+) -> Vec<TaskView> {
+    let mut out = filter_by_query(tasks, query);
+    sort_tasks(&mut out, sort_by.to_task_sort());
+    out
+}
+
 /// Filters and sorts the Downloads list by search query, status pill, and sort key.
+#[must_use]
 pub fn filter_and_sort_downloads(
     tasks: &[TaskView],
     query: &str,
@@ -122,6 +179,11 @@ pub fn filter_and_sort_downloads(
         .cloned()
         .collect();
 
+    sort_tasks(&mut out, sort_by);
+    out
+}
+
+fn sort_tasks(out: &mut [TaskView], sort_by: TaskSortBy) {
     match sort_by {
         TaskSortBy::Default => {}
         TaskSortBy::Progress => {
@@ -150,8 +212,6 @@ pub fn filter_and_sort_downloads(
             out.sort_by(cmp_name_asc);
         }
     }
-
-    out
 }
 
 fn matches_status(state: TaskState, filter: TaskStatusFilter) -> bool {
@@ -165,8 +225,9 @@ fn matches_status(state: TaskState, filter: TaskStatusFilter) -> bool {
 
 fn cmp_name_asc(a: &TaskView, b: &TaskView) -> Ordering {
     a.name
-        .to_lowercase()
-        .cmp(&b.name.to_lowercase())
+        .chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.name.chars().flat_map(char::to_lowercase))
         .then_with(|| a.gid.cmp(&b.gid))
 }
 
@@ -199,7 +260,7 @@ mod tests {
             error_code: String::new(),
             error_message: String::new(),
             primary_uri: String::new(),
-            completed_bytes: (total_bytes as f64 * f64::from(progress)) as u64,
+            completed_bytes: total_bytes / 2,
             total_bytes,
             speed_bytes,
         }
@@ -283,6 +344,34 @@ mod tests {
         assert_eq!(
             by_name.iter().map(|t| t.gid.as_str()).collect::<Vec<_>>(),
             vec!["2", "3", "1"]
+        );
+    }
+
+    #[test]
+    fn completed_filter_and_sort_reuses_size_and_name_comparators() {
+        let tasks = vec![
+            make_task("1", "charlie.zip", TaskState::Complete, 1.0, 0, 3_000),
+            make_task("2", "Alpha.zip", TaskState::Complete, 1.0, 0, 1_000),
+            make_task("3", "bravo.tar", TaskState::Complete, 1.0, 0, 9_000),
+        ];
+
+        assert_eq!(CompletedSortBy::from_index(1), CompletedSortBy::Size);
+        assert_eq!(CompletedSortBy::from_index(2), CompletedSortBy::Name);
+        assert_eq!(CompletedSortBy::from_index(99), CompletedSortBy::Default);
+
+        let by_size = filter_and_sort_completed(&tasks, "", CompletedSortBy::Size);
+        assert_eq!(
+            by_size.iter().map(|t| t.gid.as_str()).collect::<Vec<_>>(),
+            vec!["3", "1", "2"]
+        );
+
+        let filtered_by_name = filter_and_sort_completed(&tasks, ".zip", CompletedSortBy::Name);
+        assert_eq!(
+            filtered_by_name
+                .iter()
+                .map(|t| t.gid.as_str())
+                .collect::<Vec<_>>(),
+            vec!["2", "1"]
         );
     }
 }

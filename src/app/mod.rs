@@ -6,5 +6,7 @@ pub mod delete;
 pub mod detail;
 pub mod event;
 pub mod prefs;
+pub(crate) mod temp_fetch;
 pub mod trackers;
 pub mod updater;
+mod updater_verify;

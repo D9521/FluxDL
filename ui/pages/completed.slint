@@ -1,75 +1,203 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, TaskRowData } from "../theme.slint";
+import { FluxButton, FluxSegmented, ButtonVariant } from "../components/controls.slint";
 import { TaskRow } from "../components/task_row.slint";
 
 export component CompletedPage inherits Rectangle {
     in property <[TaskRowData]> tasks;
+    in property <int> total-count: 0;
     in property <bool> is-filtered: false;
+    in property <bool> backend-connected: false;
+    in property <int> selected-count: 0;
+    in-out property <int> sort-by: 0; // 0=Default, 1=Size, 2=Name
+
+    callback sort-by-changed(int);
+    callback clear-filters();
     callback open-file(string);
-    callback redownload(string, string);
-    callback copy-link(string);
-    callback copy-path(string);
     callback reveal-folder(string, string);
     callback show-details(TaskRowData);
     callback request-delete(string, string);
+    callback select-row(string, bool, bool);
+    callback open-context-menu(TaskRowData, length, length);
+    callback batch-delete();
+    callback clear-selection();
 
     background: Theme.bg;
 
-    if tasks.length == 0: VerticalLayout {
-        alignment: center;
-        spacing: Theme.sp-3;
+    VerticalLayout {
+        // Sort bar for completed tasks
+        if total-count > 0: Rectangle {
+            height: 40px;
+            background: Theme.bg;
 
-        Rectangle {
-            width: 52px;
-            height: 52px;
-            x: (parent.width - self.width) / 2;
-            border-radius: 14px;
-            background: Theme.success-soft;
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+                opacity: 0.6;
+            }
 
-            Image {
-                source: is-filtered ? @image-url("../icons/search.svg") : @image-url("../icons/check-circle.svg");
-                width: 24px;
-                height: 24px;
-                colorize: Theme.success;
+            HorizontalLayout {
+                padding-left: Theme.sp-5;
+                padding-right: Theme.sp-5;
+                spacing: Theme.sp-2;
+
+                Text {
+                    text: @tr("{0} completed", root.total-count);
+                    color: Theme.text-3;
+                    font-size: Theme.fs-xs;
+                    vertical-alignment: center;
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+
+                    Text {
+                        text: @tr("Sort");
+                        color: Theme.text-3;
+                        font-size: Theme.fs-xs;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        FluxSegmented {
+                            width: 156px;
+                            height: 26px;
+                            accessible-label: @tr("Sort");
+                            options: [
+                                @tr("Default"),
+                                @tr("Size"),
+                                @tr("Name"),
+                            ];
+                            current <=> root.sort-by;
+                            selected(idx) => { root.sort-by-changed(idx); }
+                        }
+                    }
+                }
             }
         }
 
-        Text {
-            text: is-filtered ? @tr("No matching completed downloads") : @tr("No completed downloads");
-            color: Theme.text;
-            font-size: Theme.fs-lg;
-            font-weight: 600;
-            horizontal-alignment: center;
+        if root.selected-count > 0: Rectangle {
+            height: 40px;
+            background: Theme.accent-soft;
+
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    padding-left: Theme.sp-5;
+                    padding-right: Theme.sp-5;
+                    spacing: Theme.sp-2;
+
+                    Text {
+                        text: @tr("{0} selected", root.selected-count);
+                        color: Theme.accent;
+                        font-size: Theme.fs-sm;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    FluxButton {
+                        text: @tr("Delete");
+                        icon: @image-url("../icons/trash.svg");
+                        has-icon: true;
+                        variant: ButtonVariant.danger;
+                        compact: true;
+                        enabled: root.backend-connected;
+                        clicked => { root.batch-delete(); }
+                    }
+
+                    FluxButton {
+                        text: @tr("Clear");
+                        variant: ButtonVariant.ghost;
+                        compact: true;
+                        clicked => { root.clear-selection(); }
+                    }
+                }
+            }
         }
 
-        Text {
-            text: is-filtered
-                ? @tr("Try a different search keyword.")
-                : @tr("Finished downloads will appear here.");
-            color: Theme.text-2;
-            font-size: Theme.fs-md;
-            horizontal-alignment: center;
-        }
-    }
-
-    if tasks.length > 0: VerticalLayout {
-        padding-left: Theme.sp-4;
-        padding-right: Theme.sp-4;
-        padding-top: Theme.sp-2;
-        padding-bottom: Theme.sp-2;
-
-        ListView {
+        if tasks.length == 0: VerticalLayout {
             vertical-stretch: 1;
-            for item in tasks: TaskRow {
-                task: item;
-                is-completed-page: true;
-                open-file(path) => { root.open-file(path); }
-                redownload(uri, dir) => { root.redownload(uri, dir); }
-                copy-link(uri) => { root.copy-link(uri); }
-                copy-path(path) => { root.copy-path(path); }
-                reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
-                show-details(t) => { root.show-details(t); }
-                request-delete(gid, name) => { root.request-delete(gid, name); }
+            alignment: center;
+            spacing: Theme.sp-3;
+
+            Rectangle {
+                width: 52px;
+                height: 52px;
+                x: (parent.width - self.width) / 2;
+                border-radius: 14px;
+                background: Theme.success-soft;
+
+                Image {
+                    source: is-filtered ? @image-url("../icons/search.svg") : @image-url("../icons/check-circle.svg");
+                    width: 24px;
+                    height: 24px;
+                    colorize: Theme.success;
+                }
+            }
+
+            Text {
+                text: is-filtered ? @tr("No matching completed downloads") : @tr("No completed downloads");
+                color: Theme.text;
+                font-size: Theme.fs-lg;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: is-filtered
+                    ? @tr("Try a different search keyword.")
+                    : @tr("Finished downloads will appear here.");
+                color: Theme.text-2;
+                font-size: Theme.fs-md;
+                horizontal-alignment: center;
+            }
+
+            if is-filtered: HorizontalLayout {
+                alignment: center;
+                padding-top: Theme.sp-2;
+
+                FluxButton {
+                    text: @tr("Clear Filters");
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.clear-filters(); }
+                }
+            }
+        }
+
+        if tasks.length > 0: VerticalLayout {
+            vertical-stretch: 1;
+            padding-left: Theme.sp-4;
+            padding-right: Theme.sp-4;
+            padding-top: Theme.sp-2;
+            padding-bottom: Theme.sp-2;
+
+            ListView {
+                vertical-stretch: 1;
+                for item in tasks: TaskRow {
+                    task: item;
+                    is-completed-page: true;
+                    open-file(path) => { root.open-file(path); }
+                    reveal-folder(path, dir) => { root.reveal-folder(path, dir); }
+                    show-details(t) => { root.show-details(t); }
+                    request-delete(gid, name) => { root.request-delete(gid, name); }
+                    select-row(gid, ctrl, shift) => { root.select-row(gid, ctrl, shift); }
+                    open-context-menu(t, x, y) => { root.open-context-menu(t, x, y); }
+                }
             }
         }
     }

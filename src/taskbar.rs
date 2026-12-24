@@ -1,5 +1,7 @@
 //! Zero-dependency Windows `ITaskbarList3` COM taskbar progress indicator.
 
+use std::cell::RefCell;
+
 use fluxdl::app::event::{TaskState, TaskView};
 
 /// Overall download progress visual state projected onto the Windows taskbar button.
@@ -22,6 +24,7 @@ pub enum TaskbarProgressState {
 }
 
 /// Computes the aggregate taskbar progress state from the current non-completed task list.
+#[must_use]
 pub fn compute_taskbar_progress(tasks: &[TaskView]) -> TaskbarProgressState {
     if tasks.is_empty() {
         return TaskbarProgressState::NoProgress;
@@ -54,6 +57,12 @@ pub fn compute_taskbar_progress(tasks: &[TaskView]) -> TaskbarProgressState {
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "average progress is bounded to [0.0, 1.0] and scaled to [0, 1000] permille"
+)]
 fn aggregate_progress(tasks: &[TaskView]) -> (u64, u64) {
     let mut sum_completed: u64 = 0;
     let mut sum_total: u64 = 0;
@@ -68,11 +77,18 @@ fn aggregate_progress(tasks: &[TaskView]) -> (u64, u64) {
     }
 
     // Fall back to average normalized progress when aria2 hasn't learned total lengths yet.
-    let avg = tasks
+    // Guard against non-finite values so a single NaN cannot poison the taskbar bar.
+    let sum: f64 = tasks
         .iter()
-        .map(|t| f64::from(t.progress.clamp(0.0, 1.0)))
-        .sum::<f64>()
-        / (tasks.len() as f64);
+        .map(|t| {
+            if t.progress.is_finite() {
+                f64::from(t.progress.clamp(0.0, 1.0))
+            } else {
+                0.0
+            }
+        })
+        .sum();
+    let avg = (sum / (tasks.len() as f64)).clamp(0.0, 1.0);
     let completed = (avg * 1000.0).round() as u64;
     (completed, 1000)
 }
@@ -80,32 +96,51 @@ fn aggregate_progress(tasks: &[TaskView]) -> (u64, u64) {
 #[cfg(windows)]
 pub use imp::TaskbarProgress;
 
-use std::cell::RefCell;
-
 thread_local! {
     static UI_TASKBAR: RefCell<TaskbarProgress> = RefCell::new(TaskbarProgress::new());
 }
 
 /// Attaches the UI-thread taskbar progress controller to the active `MainWindow`.
 pub fn attach_ui_thread_window() {
-    UI_TASKBAR.with(|tb| tb.borrow_mut().attach_current_thread_window());
+    UI_TASKBAR.with(|tb| {
+        // Use `try_borrow_mut` because STA COM calls can pump the Windows message loop re-entrantly.
+        if let Ok(mut guard) = tb.try_borrow_mut() {
+            guard.attach_current_thread_window();
+        }
+    });
 }
 
 /// Updates the taskbar progress indicator from the UI thread.
 pub fn update_ui_thread(state: TaskbarProgressState) {
-    UI_TASKBAR.with(|tb| tb.borrow_mut().update(state));
+    UI_TASKBAR.with(|tb| {
+        if let Ok(mut guard) = tb.try_borrow_mut() {
+            guard.update(state);
+        }
+    });
 }
 
 /// Clears taskbar progress and detaches the current HWND before hiding/tearing down the window.
 pub fn clear_ui_thread() {
-    UI_TASKBAR.with(|tb| tb.borrow_mut().clear());
+    UI_TASKBAR.with(|tb| {
+        if let Ok(mut guard) = tb.try_borrow_mut() {
+            guard.clear();
+        }
+    });
+}
+
+/// Returns the active top-level `MainWindow` HWND created on the current UI thread.
+#[cfg(windows)]
+pub fn current_thread_main_hwnd() -> windows_sys::Win32::Foundation::HWND {
+    imp::find_current_thread_main_hwnd()
 }
 
 #[cfg(not(windows))]
+#[derive(Default)]
 pub struct TaskbarProgress;
 
 #[cfg(not(windows))]
 impl TaskbarProgress {
+    #[must_use]
     pub fn new() -> Self {
         Self
     }
@@ -137,6 +172,15 @@ mod imp {
     const TBPF_NORMAL: u32 = 0x2;
     const TBPF_ERROR: u32 = 0x4;
     const TBPF_PAUSED: u32 = 0x8;
+
+    const WINDOW_TITLE_UTF16: [u16; 6] = [
+        b'F' as u16,
+        b'l' as u16,
+        b'u' as u16,
+        b'x' as u16,
+        b'D' as u16,
+        b'L' as u16,
+    ];
 
     #[repr(C)]
     struct Guid {
@@ -181,6 +225,7 @@ mod imp {
     }
 
     #[link(name = "ole32")]
+    #[expect(unsafe_code, reason = "ole32 COM FFI declarations for ITaskbarList3")]
     unsafe extern "system" {
         fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
         fn CoCreateInstance(
@@ -201,7 +246,14 @@ mod imp {
         last_state: TaskbarProgressState,
     }
 
+    impl Default for TaskbarProgress {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
     impl TaskbarProgress {
+        #[must_use]
         pub fn new() -> Self {
             Self {
                 com_obj: ptr::null_mut(),
@@ -216,10 +268,18 @@ mod imp {
                 return true;
             }
             // SAFETY: Standard STA COM initialization and `ITaskbarList3` creation on UI thread.
+            // Guard `CoInitializeEx` behind `!self.com_initialized_here` so repeated failures
+            // never leak COM initialization refcounts.
+            #[expect(
+                unsafe_code,
+                reason = "STA COM initialization and ITaskbarList3 creation"
+            )]
             unsafe {
-                let hr_init = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
-                if hr_init >= 0 {
-                    self.com_initialized_here = true;
+                if !self.com_initialized_here {
+                    let hr_init = CoInitializeEx(ptr::null_mut(), COINIT_APARTMENTTHREADED);
+                    if hr_init >= 0 {
+                        self.com_initialized_here = true;
+                    }
                 }
                 let mut raw: *mut c_void = ptr::null_mut();
                 let hr = CoCreateInstance(
@@ -243,7 +303,7 @@ mod imp {
             }
         }
 
-        /// Locates the top-level FluxDL `MainWindow` HWND created on the current UI thread.
+        /// Locates the top-level `FluxDL` `MainWindow` HWND created on the current UI thread.
         pub fn attach_current_thread_window(&mut self) {
             self.hwnd = find_current_thread_main_hwnd();
             self.last_state = TaskbarProgressState::NoProgress;
@@ -251,48 +311,66 @@ mod imp {
 
         /// Updates taskbar icon progress only when state or value changes.
         pub fn update(&mut self, state: TaskbarProgressState) {
-            if self.hwnd.is_null() || unsafe { IsWindow(self.hwnd) == 0 } {
+            // SAFETY: `IsWindow` safely validates any HWND value.
+            #[expect(
+                unsafe_code,
+                reason = "IsWindow checks whether cached HWND is still alive"
+            )]
+            let hwnd_valid = !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) != 0 };
+            if !hwnd_valid {
                 self.hwnd = find_current_thread_main_hwnd();
                 if self.hwnd.is_null() {
                     return;
                 }
             }
-            if state == self.last_state {
-                return;
-            }
-            if !self.ensure_com() {
+            if state == self.last_state || !self.ensure_com() {
                 return;
             }
 
+            // Set value before state (per Microsoft ITaskbarList3 guidance) so setting value
+            // never implicitly resets Paused/Error back to Normal.
             // SAFETY: `self.com_obj` is a valid initialized `ITaskbarList3` and `self.hwnd` is verified.
-            unsafe {
+            #[expect(
+                unsafe_code,
+                reason = "ITaskbarList3 vtable calls for taskbar progress"
+            )]
+            let ok = unsafe {
                 let raw = self.com_obj.cast::<c_void>();
                 let vtbl = (*self.com_obj).lp_vtbl;
                 match state {
                     TaskbarProgressState::NoProgress => {
-                        ((*vtbl).set_progress_state)(raw, self.hwnd, TBPF_NOPROGRESS);
+                        ((*vtbl).set_progress_state)(raw, self.hwnd, TBPF_NOPROGRESS) >= 0
                     }
                     TaskbarProgressState::Normal { completed, total } => {
-                        ((*vtbl).set_progress_state)(raw, self.hwnd, TBPF_NORMAL);
-                        ((*vtbl).set_progress_value)(raw, self.hwnd, completed, total.max(1));
+                        let hr_val =
+                            ((*vtbl).set_progress_value)(raw, self.hwnd, completed, total.max(1));
+                        let hr_st = ((*vtbl).set_progress_state)(raw, self.hwnd, TBPF_NORMAL);
+                        hr_val >= 0 && hr_st >= 0
                     }
                     TaskbarProgressState::Paused { completed, total } => {
-                        ((*vtbl).set_progress_state)(raw, self.hwnd, TBPF_PAUSED);
-                        ((*vtbl).set_progress_value)(raw, self.hwnd, completed, total.max(1));
+                        let hr_val =
+                            ((*vtbl).set_progress_value)(raw, self.hwnd, completed, total.max(1));
+                        let hr_st = ((*vtbl).set_progress_state)(raw, self.hwnd, TBPF_PAUSED);
+                        hr_val >= 0 && hr_st >= 0
                     }
                     TaskbarProgressState::Error { completed, total } => {
-                        ((*vtbl).set_progress_state)(raw, self.hwnd, TBPF_ERROR);
-                        ((*vtbl).set_progress_value)(raw, self.hwnd, completed, total.max(1));
+                        let hr_val =
+                            ((*vtbl).set_progress_value)(raw, self.hwnd, completed, total.max(1));
+                        let hr_st = ((*vtbl).set_progress_state)(raw, self.hwnd, TBPF_ERROR);
+                        hr_val >= 0 && hr_st >= 0
                     }
                 }
+            };
+            if ok {
+                self.last_state = state;
             }
-            self.last_state = state;
         }
 
         /// Clears taskbar progress and detaches the current HWND (called before tearing down the window).
         pub fn clear(&mut self) {
             if !self.hwnd.is_null() && !self.com_obj.is_null() {
-                // SAFETY: Valid COM pointer and HWND still alive before hide/teardown.
+                // SAFETY: Valid COM pointer and HWND verified via `IsWindow`.
+                #[expect(unsafe_code, reason = "clear taskbar progress via ITaskbarList3")]
                 unsafe {
                     if IsWindow(self.hwnd) != 0 {
                         let raw = self.com_obj.cast::<c_void>();
@@ -311,6 +389,7 @@ mod imp {
             self.clear();
             if !self.com_obj.is_null() {
                 // SAFETY: Releases our single COM reference to `ITaskbarList3`.
+                #[expect(unsafe_code, reason = "release owned ITaskbarList3 COM interface")]
                 unsafe {
                     let raw = self.com_obj.cast::<c_void>();
                     let vtbl = (*self.com_obj).lp_vtbl;
@@ -319,7 +398,8 @@ mod imp {
                 self.com_obj = ptr::null_mut();
             }
             if self.com_initialized_here {
-                // SAFETY: Matches the successful `CoInitializeEx` call on this thread.
+                // SAFETY: Matches the single successful `CoInitializeEx` call on this thread.
+                #[expect(unsafe_code, reason = "CoUninitialize balances CoInitializeEx")]
                 unsafe {
                     CoUninitialize();
                 }
@@ -328,9 +408,13 @@ mod imp {
         }
     }
 
-    fn find_current_thread_main_hwnd() -> HWND {
+    pub fn find_current_thread_main_hwnd() -> HWND {
         let mut found: HWND = ptr::null_mut();
         // SAFETY: Enumerates windows created on the calling UI thread with a pointer to `found`.
+        #[expect(
+            unsafe_code,
+            reason = "EnumThreadWindows locates current thread MainWindow"
+        )]
         unsafe {
             let tid = GetCurrentThreadId();
             EnumThreadWindows(tid, Some(enum_thread_proc), (&raw mut found) as LPARAM);
@@ -338,20 +422,23 @@ mod imp {
         found
     }
 
+    #[expect(unsafe_code, reason = "Win32 EnumThreadWindows callback signature")]
     unsafe extern "system" fn enum_thread_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
-        // SAFETY: `lparam` points to `HWND` on the caller stack.
+        // SAFETY: `lparam` points to `HWND` on the caller stack for the synchronous enumeration.
         unsafe {
             if !GetParent(hwnd).is_null() {
                 return 1;
             }
             let mut buf = [0u16; 32];
-            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-            if len > 0 {
-                let title = String::from_utf16_lossy(&buf[..len as usize]);
-                if title == "FluxDL" {
-                    *(lparam as *mut HWND) = hwnd;
-                    return 0;
-                }
+            let Ok(buf_len) = i32::try_from(buf.len()) else {
+                return 1;
+            };
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf_len);
+            if let Ok(len_usize) = usize::try_from(len)
+                && buf.get(..len_usize) == Some(WINDOW_TITLE_UTF16.as_slice())
+            {
+                *(lparam as *mut HWND) = hwnd;
+                return 0;
             }
             1
         }
@@ -364,6 +451,11 @@ mod tests {
     use fluxdl::app::event::TaskKind;
 
     fn sample_task(state: TaskState, completed_bytes: u64, total_bytes: u64) -> TaskView {
+        #[expect(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            reason = "test fixture progress ratio"
+        )]
         let progress = if total_bytes > 0 {
             (completed_bytes as f64 / total_bytes as f64) as f32
         } else {
@@ -427,6 +519,19 @@ mod tests {
             compute_taskbar_progress(&paused_only),
             TaskbarProgressState::Paused {
                 completed: 500,
+                total: 1000
+            }
+        );
+    }
+
+    #[test]
+    fn compute_taskbar_progress_handles_nan_progress_safely() {
+        let mut t = sample_task(TaskState::Active, 0, 0);
+        t.progress = f32::NAN;
+        assert_eq!(
+            compute_taskbar_progress(&[t]),
+            TaskbarProgressState::Normal {
+                completed: 0,
                 total: 1000
             }
         );
