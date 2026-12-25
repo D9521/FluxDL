@@ -3,7 +3,7 @@
 
 use fluxdl::app::prefs::Lang;
 
-use crate::single_instance::LaunchPayload;
+use super::single_instance::LaunchPayload;
 
 /// Events emitted by the system tray back to the main application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +90,7 @@ mod imp {
     };
 
     use super::{TrayAction, format_tray_tooltip};
-    use crate::single_instance::{
+    use crate::win_shell::single_instance::{
         COPYDATA_MAGIC, LaunchPayload, MAX_COPYDATA_BYTES, TRAY_WINDOW_CLASS, WAKE_MESSAGE_NAME,
     };
 

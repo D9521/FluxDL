@@ -1,25 +1,29 @@
 //! Backend process startup, readiness probing, watcher setup, and shutdown helpers.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 
-use tokio::sync::mpsc::{self, UnboundedReceiver};
-use tokio::time::Sleep;
+use tokio::sync::mpsc::{self, Receiver};
+use tokio::time::{Instant, Sleep};
 
 use crate::config_sync::ConfigSync;
-use crate::config_sync::watcher::{ConfWatcher, DEFAULT_DEBOUNCE, debounce, watch};
+use crate::config_sync::watcher::{
+    ConfWatcher, DEFAULT_DEBOUNCE, WATCHER_CHANNEL_CAPACITY, debounce, watch,
+};
 use crate::process_manager::{
     Aria2Process, SpawnConfig, StartError, find_aria2c, generate_secret, pick_port,
 };
 use crate::rpc_client::Aria2Rpc;
 
 use super::super::command::Command;
-use super::super::event::{BackendState, UiEvent, UiSink};
-use super::{ControllerState, RunningBackend};
+use super::super::event::{BackendState, Notice, UiEvent, UiSink};
+use super::{ControllerState, RunningBackend, emit_action_failed};
 
 const DEFAULT_RPC_PORT: u16 = 6800;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CRASH_AUTO_RESTARTS: usize = 3;
+const CRASH_RESTART_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy)]
 pub(super) enum StartMode {
@@ -29,7 +33,7 @@ pub(super) enum StartMode {
     Restart,
 }
 
-pub(super) async fn drain_until_shutdown(rx: &mut UnboundedReceiver<Command>, sink: &impl UiSink) {
+pub(super) async fn drain_until_shutdown(rx: &mut Receiver<Command>, sink: &impl UiSink) {
     while let Some(cmd) = rx.recv().await {
         if matches!(cmd, Command::Shutdown) {
             sink.emit(UiEvent::ShutdownComplete);
@@ -38,8 +42,8 @@ pub(super) async fn drain_until_shutdown(rx: &mut UnboundedReceiver<Command>, si
     }
 }
 
-pub(super) fn start_watcher(conf: &Path) -> (Option<ConfWatcher>, UnboundedReceiver<()>) {
-    let (raw_tx, raw_rx) = mpsc::unbounded_channel();
+pub(super) fn start_watcher(conf: &Path) -> (Option<ConfWatcher>, Receiver<()>) {
+    let (raw_tx, raw_rx) = mpsc::channel(WATCHER_CHANNEL_CAPACITY);
     let watcher = watch(conf, raw_tx).ok();
     let debounced = debounce(raw_rx, DEFAULT_DEBOUNCE);
     (watcher, debounced)
@@ -217,5 +221,107 @@ impl ControllerState {
         } else {
             StartMode::Restart
         }
+    }
+
+    pub(super) async fn handle_unexpected_exit(
+        &mut self,
+        exit_code: Option<i32>,
+        stderr_tail: &str,
+        poll_sleep: Pin<&mut Sleep>,
+        sink: &impl UiSink,
+    ) {
+        let trimmed = stderr_tail.trim();
+        crate::logging::error(&format!(
+            "aria2c exited unexpectedly (code={exit_code:?}): {trimmed}"
+        ));
+        self.bg_jobs.abort_all();
+        self.backend = None;
+
+        let now = Instant::now();
+        while self
+            .crash_times
+            .front()
+            .is_some_and(|&t| now.saturating_duration_since(t) > CRASH_RESTART_WINDOW)
+        {
+            self.crash_times.pop_front();
+        }
+
+        if self.crash_times.len() < MAX_CRASH_AUTO_RESTARTS {
+            self.crash_times.push_back(now);
+            let attempt = self.crash_times.len();
+            crate::logging::warn(&format!(
+                "attempting automatic aria2c recovery ({attempt}/{MAX_CRASH_AUTO_RESTARTS})"
+            ));
+            if let Err(err) = self
+                .config_sync
+                .ensure_session_file_ready(&self.paths.session)
+            {
+                crate::logging::warn(&format!("session check before recovery failed: {err}"));
+            }
+            self.backend =
+                start_backend(&self.exe_dir, &self.config_sync, StartMode::Restart, sink).await;
+            if self.backend.is_some() {
+                self.tracker.restart_required.clear();
+                self.tracker.pending_hot.clear();
+                self.tracker.backend_pending = false;
+                sink.emit(UiEvent::Sync(self.tracker.current_state(&self.config_sync)));
+                poll_sleep.reset(Instant::now() + Duration::from_millis(500));
+                return;
+            }
+        }
+
+        sink.emit(UiEvent::Backend(BackendState::Disconnected));
+        let detail = if trimmed.is_empty() {
+            format!("aria2c exited unexpectedly (code={exit_code:?})")
+        } else {
+            format!("aria2c exited (code={exit_code:?}): {trimmed}")
+        };
+        emit_action_failed(detail, sink);
+    }
+
+    pub(super) async fn handle_switch_conf_path(
+        &mut self,
+        new_override: Option<PathBuf>,
+        poll_sleep: Pin<&mut Sleep>,
+        sink: &impl UiSink,
+    ) {
+        let (target, is_custom) = match new_override {
+            Some(p) => (p, true),
+            None => (self.paths.conf.clone(), false),
+        };
+        let new_sync = match ConfigSync::load(&target) {
+            Ok(sync) => sync,
+            Err(err) => {
+                emit_action_failed(err.to_string(), sink);
+                return;
+            }
+        };
+
+        self.config_sync = new_sync;
+        if let Err(err) = self
+            .config_sync
+            .ensure_session_file_ready(&self.paths.session)
+        {
+            crate::logging::warn(&format!("session check after conf switch failed: {err}"));
+        }
+        self.watcher.take();
+        let (w, rx_new) = start_watcher(&target);
+        self.conf_rx_open = w.is_some();
+        self.watcher = w;
+        self.conf_rx = rx_new;
+        self.tracker.restart_required.clear();
+        self.tracker.pending_hot.clear();
+        self.tracker.backend_pending = false;
+
+        sink.emit(UiEvent::ConfPathChanged {
+            path: target,
+            is_custom,
+        });
+        sink.emit(UiEvent::Settings(self.config_sync.ui_settings().values));
+        sink.emit(UiEvent::Sync(self.tracker.current_state(&self.config_sync)));
+        sink.emit(UiEvent::Notice(Notice::ConfPathSwitched));
+
+        // Restart aria2c so it boots with the newly selected `--conf-path`.
+        self.restart_backend_process(poll_sleep, sink).await;
     }
 }

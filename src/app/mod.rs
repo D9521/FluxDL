@@ -5,6 +5,7 @@ pub mod controller;
 pub mod delete;
 pub mod detail;
 pub mod event;
+pub mod format;
 pub mod prefs;
 pub mod task_options;
 pub(crate) mod temp_fetch;

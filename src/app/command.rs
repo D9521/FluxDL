@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use super::prefs::UiPrefs;
 pub use super::task_options::TaskOptions;
 
+/// Bounded capacity for UI-to-controller command delivery.
+pub const COMMAND_CHANNEL_CAPACITY: usize = 256;
+
 /// Asynchronous command issued by the UI layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -63,6 +66,8 @@ pub enum Command {
     /// Applies `max-overall-upload-limit` from the quick throttle popup and emits
     /// [`super::event::Notice::UploadSpeedLimitChanged`] only after persistence succeeds.
     QuickSetUpLimit(String),
+    /// Generates a fresh 24-character random RPC secret and persists it to `aria2.conf`.
+    GenerateRpcSecret,
     /// One-click browser RPC wizard: enables CORS and ensures a fixed 24-char secret.
     EnableBrowserIntegration,
     /// Downloads public `BitTorrent` trackers via managed `aria2c` and updates `bt-tracker`.

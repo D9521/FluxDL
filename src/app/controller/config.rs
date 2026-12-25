@@ -103,6 +103,31 @@ fn maybe_generate_exposure_secret(
     Ok(Some(full_hex.chars().take(24).collect()))
 }
 
+pub(super) async fn handle_generate_rpc_secret(
+    config_sync: &mut ConfigSync,
+    rpc: Option<&mut Aria2Rpc>,
+    tracker: &mut SyncTracker,
+    sink: &impl UiSink,
+) {
+    let full_hex = match generate_secret() {
+        Ok(hex) => hex,
+        Err(err) => {
+            emit_action_failed(err.to_string(), sink);
+            return;
+        }
+    };
+    let token: String = full_hex.chars().take(24).collect();
+    let _res = handle_apply_setting(
+        config_sync,
+        rpc,
+        tracker,
+        "rpc-secret",
+        Some(token.as_str()),
+        sink,
+    )
+    .await;
+}
+
 pub(super) async fn handle_enable_browser_integration(
     config_sync: &mut ConfigSync,
     rpc: Option<&mut Aria2Rpc>,

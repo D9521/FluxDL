@@ -6,9 +6,8 @@ use std::sync::{Arc, Mutex};
 use fluxdl::app::command::Command;
 use fluxdl::config_sync::schema::{ValueKind, find_ui_setting, validate};
 use fluxdl::platform;
-use fluxdl::process_manager::generate_secret;
 use slint::{ComponentHandle, SharedString, Weak};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 
 use crate::ui_gen::{MainWindow, NoticeKind};
 
@@ -26,7 +25,7 @@ pub(crate) fn normalize_bt_tracker(raw: &str) -> String {
 
 pub(super) fn wire_settings_callbacks(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     shared: &Arc<Mutex<SharedUiState>>,
 ) {
     {
@@ -66,7 +65,7 @@ pub(super) fn wire_settings_callbacks(
     wire_quick_settings_actions(window, cmd_tx);
 }
 
-fn wire_quick_settings_actions(window: &MainWindow, cmd_tx: &UnboundedSender<Command>) {
+fn wire_quick_settings_actions(window: &MainWindow, cmd_tx: &Sender<Command>) {
     {
         let weak = window.as_weak();
         let tx = cmd_tx.clone();
@@ -93,23 +92,8 @@ fn wire_quick_settings_actions(window: &MainWindow, cmd_tx: &UnboundedSender<Com
             );
         });
     }
-    {
-        let weak = window.as_weak();
-        let tx = cmd_tx.clone();
-        window.on_generate_rpc_secret(move || match generate_secret() {
-            Ok(full_hex) => {
-                let token: String = full_hex.chars().take(24).collect();
-                send_cmd(
-                    &tx,
-                    Command::ApplySetting {
-                        key: "rpc-secret".to_string(),
-                        value: Some(token),
-                    },
-                );
-            }
-            Err(err) => show_action_error(&weak, &err.to_string()),
-        });
-    }
+    let tx = cmd_tx.clone();
+    window.on_generate_rpc_secret(move || send_cmd(&tx, Command::GenerateRpcSecret));
     let tx = cmd_tx.clone();
     window.on_enable_browser_integration(move || send_cmd(&tx, Command::EnableBrowserIntegration));
     let tx = cmd_tx.clone();
@@ -118,7 +102,7 @@ fn wire_quick_settings_actions(window: &MainWindow, cmd_tx: &UnboundedSender<Com
 
 fn dispatch_quick_speed_limit(
     weak: &Weak<MainWindow>,
-    tx: &UnboundedSender<Command>,
+    tx: &Sender<Command>,
     raw: &str,
     setting_key: &str,
     make_cmd: fn(String) -> Command,
@@ -139,7 +123,7 @@ fn dispatch_quick_speed_limit(
 
 pub(super) fn wire_config_callbacks(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     shared: &Arc<Mutex<SharedUiState>>,
 ) {
     {

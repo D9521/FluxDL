@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
+use crate::app::format::{format_bytes, format_eta, format_speed_or_zero};
 use crate::platform::normalize_native_path;
 use crate::rpc_client::types::{DownloadStatus, FileEntry, TaskStatus};
-use crate::view::format::{format_bytes, format_eta, format_speed_or_zero};
 
 use super::event::{TaskDetailView, TaskFileView, TaskKind, TaskState};
 

@@ -2,7 +2,7 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fluxdl::app::command::Command;
+use fluxdl::app::command::{COMMAND_CHANNEL_CAPACITY, Command};
 use fluxdl::app::controller::{ControllerConfig, run};
 use fluxdl::app::event::{BackendState, SyncState, UiEvent, UiSink};
 use fluxdl::process_manager::find_aria2c;
@@ -44,7 +44,7 @@ async fn controller_lifecycle_apply_setting_and_clean_shutdown() {
     fs::create_dir_all(&download_dir).unwrap();
 
     let sink = CollectingSink::default();
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
     let handle = tokio::spawn(run(
         ControllerConfig {
             data_dir: data_dir.clone(),
@@ -65,6 +65,7 @@ async fn controller_lifecycle_apply_setting_and_clean_shutdown() {
         key: "max-concurrent-downloads".to_string(),
         value: Some("3".to_string()),
     })
+    .await
     .unwrap();
 
     wait_until(Duration::from_secs(5), || {
@@ -82,7 +83,7 @@ async fn controller_lifecycle_apply_setting_and_clean_shutdown() {
     assert!(conf_text.contains("max-concurrent-downloads=3"));
     assert!(sink.has(|e| matches!(e, UiEvent::Sync(SyncState::Synced))));
 
-    tx.send(Command::Shutdown).unwrap();
+    tx.send(Command::Shutdown).await.unwrap();
     tokio::time::timeout(Duration::from_secs(8), handle)
         .await
         .expect("controller did not finish shutdown in time")

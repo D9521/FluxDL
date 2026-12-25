@@ -12,7 +12,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::time::{Instant, Sleep};
 
 use crate::config_sync::ConfigSync;
@@ -33,7 +33,8 @@ use background::{
 };
 use config::{
     ReloadMode, finish_public_trackers_update, first_conf_error, handle_apply_setting,
-    handle_enable_browser_integration, handle_reload_config, reconcile_pending_hot_options,
+    handle_enable_browser_integration, handle_generate_rpc_secret, handle_reload_config,
+    reconcile_pending_hot_options,
 };
 use lifecycle::{StartMode, drain_until_shutdown, start_backend, start_watcher};
 use snapshot::{CompletionTracker, SnapshotCache, poll_once};
@@ -44,9 +45,8 @@ use tasks::{
     handle_select_task_files,
 };
 
-const MAX_CRASH_AUTO_RESTARTS: usize = 3;
-const CRASH_RESTART_WINDOW: Duration = Duration::from_secs(60);
 const PREFS_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+const BG_EVENT_CHANNEL_CAPACITY: usize = 16;
 
 /// Startup paths supplied to [`run`].
 #[derive(Debug, Clone)]
@@ -118,21 +118,22 @@ impl SyncTracker {
 }
 
 struct ControllerState {
-    exe_dir: PathBuf,
-    paths: DataPaths,
-    config_sync: ConfigSync,
-    tracker: SyncTracker,
+    pub(super) exe_dir: PathBuf,
+    pub(super) paths: DataPaths,
+    pub(super) config_sync: ConfigSync,
+    pub(super) tracker: SyncTracker,
     completions: CompletionTracker,
     update_runtime: UpdateRuntime,
     internal_gids: InternalGidSet,
-    bg_jobs: BackgroundJobs,
-    bg_tx: UnboundedSender<BgEvent>,
-    bg_rx: UnboundedReceiver<BgEvent>,
-    crash_times: VecDeque<Instant>,
-    watcher: Option<ConfWatcher>,
-    conf_rx: UnboundedReceiver<()>,
-    conf_rx_open: bool,
-    backend: Option<RunningBackend>,
+    pub(super) bg_jobs: BackgroundJobs,
+    bg_tx: Sender<BgEvent>,
+    bg_rx: Receiver<BgEvent>,
+    bg_rx_open: bool,
+    pub(super) crash_times: VecDeque<Instant>,
+    pub(super) watcher: Option<ConfWatcher>,
+    pub(super) conf_rx: Receiver<()>,
+    pub(super) conf_rx_open: bool,
+    pub(super) backend: Option<RunningBackend>,
     ui_visible: bool,
     last_tray_stat: Option<GlobalView>,
     snapshot_cache: SnapshotCache,
@@ -163,7 +164,7 @@ impl ControllerState {
         let (watcher, conf_rx) = start_watcher(&active_conf_path);
         let conf_rx_open = watcher.is_some();
         let backend = start_backend(&cfg.exe_dir, &config_sync, StartMode::Initial, sink).await;
-        let (bg_tx, bg_rx) = mpsc::unbounded_channel();
+        let (bg_tx, bg_rx) = mpsc::channel(BG_EVENT_CHANNEL_CAPACITY);
 
         Ok(Self {
             exe_dir: cfg.exe_dir,
@@ -176,6 +177,7 @@ impl ControllerState {
             bg_jobs: BackgroundJobs::default(),
             bg_tx,
             bg_rx,
+            bg_rx_open: true,
             crash_times: VecDeque::new(),
             watcher,
             conf_rx,
@@ -237,62 +239,6 @@ impl ControllerState {
         }
     }
 
-    async fn handle_unexpected_exit(
-        &mut self,
-        exit_code: Option<i32>,
-        stderr_tail: &str,
-        poll_sleep: Pin<&mut Sleep>,
-        sink: &impl UiSink,
-    ) {
-        let trimmed = stderr_tail.trim();
-        crate::logging::error(&format!(
-            "aria2c exited unexpectedly (code={exit_code:?}): {trimmed}"
-        ));
-        self.bg_jobs.abort_all();
-        self.backend = None;
-
-        let now = Instant::now();
-        while self
-            .crash_times
-            .front()
-            .is_some_and(|&t| now.saturating_duration_since(t) > CRASH_RESTART_WINDOW)
-        {
-            self.crash_times.pop_front();
-        }
-
-        if self.crash_times.len() < MAX_CRASH_AUTO_RESTARTS {
-            self.crash_times.push_back(now);
-            let attempt = self.crash_times.len();
-            crate::logging::warn(&format!(
-                "attempting automatic aria2c recovery ({attempt}/{MAX_CRASH_AUTO_RESTARTS})"
-            ));
-            if let Err(err) = self
-                .config_sync
-                .ensure_session_file_ready(&self.paths.session)
-            {
-                crate::logging::warn(&format!("session check before recovery failed: {err}"));
-            }
-            self.backend =
-                start_backend(&self.exe_dir, &self.config_sync, StartMode::Restart, sink).await;
-            if self.backend.is_some() {
-                self.tracker.restart_required.clear();
-                self.tracker.pending_hot.clear();
-                self.tracker.backend_pending = false;
-                sink.emit(UiEvent::Sync(self.tracker.current_state(&self.config_sync)));
-                poll_sleep.reset(Instant::now() + Duration::from_millis(500));
-                return;
-            }
-        }
-
-        sink.emit(UiEvent::Backend(BackendState::Disconnected));
-        let detail = if trimmed.is_empty() {
-            format!("aria2c exited unexpectedly (code={exit_code:?})")
-        } else {
-            format!("aria2c exited (code={exit_code:?}): {trimmed}")
-        };
-        emit_action_failed(detail, sink);
-    }
-
     async fn handle_command(
         &mut self,
         cmd: Command,
@@ -340,6 +286,7 @@ impl ControllerState {
             Command::ApplySetting { .. }
             | Command::QuickSetDownLimit(_)
             | Command::QuickSetUpLimit(_)
+            | Command::GenerateRpcSecret
             | Command::EnableBrowserIntegration
             | Command::UpdatePublicTrackers
             | Command::CheckForUpdates { .. }
@@ -474,6 +421,11 @@ impl ControllerState {
             }
             Command::QuickSetUpLimit(limit) => {
                 self.apply_quick_speed_limit(true, limit, sink).await;
+            }
+            Command::GenerateRpcSecret => {
+                let rpc = self.backend.as_mut().map(|b| &mut b.rpc);
+                handle_generate_rpc_secret(&mut self.config_sync, rpc, &mut self.tracker, sink)
+                    .await;
             }
             Command::EnableBrowserIntegration => {
                 let rpc = self.backend.as_mut().map(|b| &mut b.rpc);
@@ -645,52 +597,6 @@ impl ControllerState {
         }
     }
 
-    async fn handle_switch_conf_path(
-        &mut self,
-        new_override: Option<PathBuf>,
-        poll_sleep: Pin<&mut Sleep>,
-        sink: &impl UiSink,
-    ) {
-        let (target, is_custom) = match new_override {
-            Some(p) => (p, true),
-            None => (self.paths.conf.clone(), false),
-        };
-        let new_sync = match ConfigSync::load(&target) {
-            Ok(sync) => sync,
-            Err(err) => {
-                emit_action_failed(err.to_string(), sink);
-                return;
-            }
-        };
-
-        self.config_sync = new_sync;
-        if let Err(err) = self
-            .config_sync
-            .ensure_session_file_ready(&self.paths.session)
-        {
-            crate::logging::warn(&format!("session check after conf switch failed: {err}"));
-        }
-        self.watcher.take();
-        let (w, rx_new) = start_watcher(&target);
-        self.conf_rx_open = w.is_some();
-        self.watcher = w;
-        self.conf_rx = rx_new;
-        self.tracker.restart_required.clear();
-        self.tracker.pending_hot.clear();
-        self.tracker.backend_pending = false;
-
-        sink.emit(UiEvent::ConfPathChanged {
-            path: target,
-            is_custom,
-        });
-        sink.emit(UiEvent::Settings(self.config_sync.ui_settings().values));
-        sink.emit(UiEvent::Sync(self.tracker.current_state(&self.config_sync)));
-        sink.emit(UiEvent::Notice(Notice::ConfPathSwitched));
-
-        // Restart aria2c so it boots with the newly selected `--conf-path`.
-        self.restart_backend_process(poll_sleep, sink).await;
-    }
-
     async fn handle_conf_watcher_event(&mut self, event: Option<()>, sink: &impl UiSink) {
         if event.is_none() {
             self.conf_rx_open = false;
@@ -708,7 +614,7 @@ impl ControllerState {
 }
 
 /// Runs the background controller actor until [`Command::Shutdown`] is received or `rx` closes.
-pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink: impl UiSink) {
+pub async fn run(cfg: ControllerConfig, mut rx: Receiver<Command>, sink: impl UiSink) {
     let mut state = match ControllerState::init(cfg, &sink).await {
         Ok(state) => state,
         Err(detail) => {
@@ -725,7 +631,7 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
 
 async fn run_event_loop(
     state: &mut ControllerState,
-    rx: &mut UnboundedReceiver<Command>,
+    rx: &mut Receiver<Command>,
     sink: &impl UiSink,
 ) {
     let poll_sleep = tokio::time::sleep(Duration::from_secs(4));
@@ -737,6 +643,7 @@ async fn run_event_loop(
     loop {
         let polling_enabled = state.backend.is_some();
         let conf_rx_open = state.conf_rx_open;
+        let bg_rx_open = state.bg_rx_open;
         let has_pending_prefs = state.pending_prefs.is_some();
         tokio::select! {
             maybe_cmd = rx.recv() => {
@@ -756,9 +663,11 @@ async fn run_event_loop(
             () = &mut prefs_sleep, if has_pending_prefs => {
                 state.flush_pending_prefs();
             }
-            maybe_bg = state.bg_rx.recv() => {
+            maybe_bg = state.bg_rx.recv(), if bg_rx_open => {
                 if let Some(ev) = maybe_bg {
                     state.handle_bg_event(ev, sink).await;
+                } else {
+                    state.bg_rx_open = false;
                 }
             }
             maybe_fs = state.conf_rx.recv(), if conf_rx_open => {

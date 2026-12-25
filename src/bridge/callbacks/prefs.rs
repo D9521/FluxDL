@@ -8,18 +8,19 @@ use fluxdl::app::prefs::{AfterAllDone, Lang, ThemeMode, UpdateMode};
 use fluxdl::platform;
 use fluxdl::view::settings_search::search_settings;
 use slint::{ComponentHandle, SharedString};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 
-use crate::bridge_sync::set_settings_search_results;
-use crate::tray::{SystemTray, format_tray_tooltip};
 use crate::ui_gen::{MainWindow, NoticeKind};
+use crate::win_shell::tray::{SystemTray, format_tray_tooltip};
+
+use super::super::sync::set_settings_search_results;
 
 use super::super::{SharedUiState, apply_bundled_language, lock_unpoisoned, send_cmd};
 use super::{show_action_error, update_and_save_prefs};
 
 pub(super) fn wire_preference_callbacks(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     exe_path: PathBuf,
     shared: &Arc<Mutex<SharedUiState>>,
     tray: &Arc<Mutex<Option<SystemTray>>>,
@@ -31,7 +32,7 @@ pub(super) fn wire_preference_callbacks(
 
 fn wire_bool_and_enum_prefs(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     shared: &Arc<Mutex<SharedUiState>>,
 ) {
     let (tx, state) = (cmd_tx.clone(), Arc::clone(shared));
@@ -90,7 +91,7 @@ fn wire_bool_and_enum_prefs(
 
 fn wire_autostart_update_and_shutdown(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     exe_path: PathBuf,
     shared: &Arc<Mutex<SharedUiState>>,
 ) {
@@ -141,7 +142,7 @@ fn wire_autostart_update_and_shutdown(
 
 fn wire_language_callback(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     shared: &Arc<Mutex<SharedUiState>>,
     tray: &Arc<Mutex<Option<SystemTray>>>,
 ) {

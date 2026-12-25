@@ -6,16 +6,16 @@ use fluxdl::app::command::Command;
 use fluxdl::app::event::{TaskState, TaskView};
 use fluxdl::platform;
 use slint::{ComponentHandle, SharedString};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 
-use crate::bridge_sync::{clamp_usize_i32, to_slint_row};
+use super::sync::{clamp_usize_i32, to_slint_row};
 use crate::ui_gen::{MainWindow, NavPage, NoticeKind};
 
 use super::{SharedUiState, lock_unpoisoned, send_cmd, sync_selection_flags_on_ui};
 
 pub(super) fn wire_selection_callbacks(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     shared: &Arc<Mutex<SharedUiState>>,
 ) {
     wire_click_and_select_all(window, shared);
@@ -98,7 +98,7 @@ fn wire_clear_and_move_selection(window: &MainWindow, shared: &Arc<Mutex<SharedU
 
 fn wire_toggle_selected_pause(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     shared: &Arc<Mutex<SharedUiState>>,
 ) {
     let tx = cmd_tx.clone();
@@ -204,7 +204,7 @@ fn wire_request_delete_selected(window: &MainWindow, shared: &Arc<Mutex<SharedUi
 
 fn wire_batch_commands(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     shared: &Arc<Mutex<SharedUiState>>,
 ) {
     {

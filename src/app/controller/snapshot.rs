@@ -5,9 +5,9 @@ use std::path::Path;
 use std::sync::PoisonError;
 use std::time::Duration;
 
+use crate::app::format::{format_bytes, format_speed, format_speed_or_zero};
 use crate::platform::normalize_native_path;
 use crate::rpc_client::types::{DownloadStatus, Snapshot, TaskStatus};
-use crate::view::format::{format_bytes, format_speed, format_speed_or_zero};
 
 use super::super::detail::{
     classify_task_kind, collapse_error_message, format_progress_percent, format_task_eta,

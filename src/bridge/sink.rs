@@ -15,16 +15,17 @@ use fluxdl::app::prefs::{AfterAllDone, Lang, UpdateMode};
 use fluxdl::platform;
 use fluxdl::view::filter::count_download_statuses;
 use slint::{Model, SharedString, Timer, VecModel, Weak};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 
-use crate::bridge_sync::{
+use crate::ui_gen::{MainWindow, NoticeKind, TaskFileRowData};
+use crate::win_shell::taskbar::{self, compute_taskbar_progress};
+use crate::win_shell::tray::SystemTray;
+
+use super::sync::{
     BannerPolicy, apply_backend_to_window, apply_launch_payload, apply_notice_toast,
     apply_settings_to_window, apply_sync_to_window, apply_update_status_to_window,
     first_line_summary, to_slint_detail, to_slint_file_row,
 };
-use crate::taskbar::{self, compute_taskbar_progress};
-use crate::tray::SystemTray;
-use crate::ui_gen::{MainWindow, NoticeKind, TaskFileRowData};
 
 use super::{
     ListSyncScope, SharedUiState, apply_snapshot_counters, dispatch_to_ui, lock_unpoisoned,
@@ -36,7 +37,7 @@ pub struct SlintUiSink {
     weak_slot: Arc<Mutex<Option<Weak<MainWindow>>>>,
     shared: Arc<Mutex<SharedUiState>>,
     tray: Arc<Mutex<Option<SystemTray>>>,
-    cmd_tx: UnboundedSender<Command>,
+    cmd_tx: Sender<Command>,
     on_restart_for_update: Arc<dyn Fn() + Send + Sync>,
     shutdown_complete: Arc<AtomicBool>,
 }
@@ -46,7 +47,7 @@ impl SlintUiSink {
         weak_slot: Arc<Mutex<Option<Weak<MainWindow>>>>,
         shared: Arc<Mutex<SharedUiState>>,
         tray: Arc<Mutex<Option<SystemTray>>>,
-        cmd_tx: UnboundedSender<Command>,
+        cmd_tx: Sender<Command>,
         on_restart_for_update: Arc<dyn Fn() + Send + Sync>,
         shutdown_complete: Arc<AtomicBool>,
     ) -> Self {

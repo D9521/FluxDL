@@ -8,9 +8,9 @@ use fluxdl::platform;
 use fluxdl::view::filter::{CompletedSortBy, TaskSortBy, TaskStatusFilter};
 use fluxdl::view::settings_search::search_settings;
 use slint::{ComponentHandle, Model, SharedString, VecModel};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 
-use crate::bridge_sync::{path_display_name, set_recent_dirs_model, set_settings_search_results};
+use super::super::sync::{path_display_name, set_recent_dirs_model, set_settings_search_results};
 use crate::ui_gen::{MainWindow, NewTaskOptionsData, NoticeKind, TaskFileRowData};
 
 use super::super::{
@@ -90,7 +90,7 @@ fn wire_settings_search_filter(window: &MainWindow, shared: &Arc<Mutex<SharedUiS
 
 pub(super) fn wire_new_task_callbacks(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     shared: &Arc<Mutex<SharedUiState>>,
 ) {
     {
@@ -119,7 +119,7 @@ pub(super) fn wire_new_task_callbacks(
 
 fn wire_submit_new_task(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     shared: &Arc<Mutex<SharedUiState>>,
 ) {
     let weak = window.as_weak();
@@ -215,7 +215,7 @@ fn wire_torrent_picker(window: &MainWindow) {
     });
 }
 
-fn wire_dir_pickers(window: &MainWindow, cmd_tx: &UnboundedSender<Command>) {
+fn wire_dir_pickers(window: &MainWindow, cmd_tx: &Sender<Command>) {
     {
         let weak = window.as_weak();
         window.on_pick_new_task_dir(move || {
@@ -270,12 +270,12 @@ fn wire_dir_pickers(window: &MainWindow, cmd_tx: &UnboundedSender<Command>) {
     }
 }
 
-pub(super) fn wire_task_actions(window: &MainWindow, cmd_tx: &UnboundedSender<Command>) {
+pub(super) fn wire_task_actions(window: &MainWindow, cmd_tx: &Sender<Command>) {
     wire_simple_task_commands(window, cmd_tx);
     wire_task_detail_actions(window, cmd_tx);
 }
 
-fn wire_simple_task_commands(window: &MainWindow, cmd_tx: &UnboundedSender<Command>) {
+fn wire_simple_task_commands(window: &MainWindow, cmd_tx: &Sender<Command>) {
     let tx = cmd_tx.clone();
     window.on_pause_task(move |gid| send_cmd(&tx, Command::Pause(gid.into())));
     let tx = cmd_tx.clone();
@@ -320,7 +320,7 @@ fn wire_simple_task_commands(window: &MainWindow, cmd_tx: &UnboundedSender<Comma
     window.on_resume_all(move || send_cmd(&tx, Command::ResumeAll));
 }
 
-fn wire_task_detail_actions(window: &MainWindow, cmd_tx: &UnboundedSender<Command>) {
+fn wire_task_detail_actions(window: &MainWindow, cmd_tx: &Sender<Command>) {
     {
         let tx = cmd_tx.clone();
         let weak = window.as_weak();
@@ -341,7 +341,7 @@ fn wire_task_detail_actions(window: &MainWindow, cmd_tx: &UnboundedSender<Comman
     wire_file_selection_callbacks(window, cmd_tx);
 }
 
-fn wire_file_selection_callbacks(window: &MainWindow, cmd_tx: &UnboundedSender<Command>) {
+fn wire_file_selection_callbacks(window: &MainWindow, cmd_tx: &Sender<Command>) {
     {
         let weak = window.as_weak();
         window.on_toggle_file_selection(move |idx| {
@@ -383,7 +383,7 @@ fn wire_file_selection_callbacks(window: &MainWindow, cmd_tx: &UnboundedSender<C
     wire_apply_file_selection(window, cmd_tx);
 }
 
-fn wire_apply_file_selection(window: &MainWindow, cmd_tx: &UnboundedSender<Command>) {
+fn wire_apply_file_selection(window: &MainWindow, cmd_tx: &Sender<Command>) {
     let weak = window.as_weak();
     let tx = cmd_tx.clone();
     window.on_apply_file_selection(move |gid| {

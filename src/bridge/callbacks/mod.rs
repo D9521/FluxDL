@@ -15,21 +15,22 @@ use fluxdl::app::updater::CURRENT_VERSION;
 use fluxdl::config_sync::schema::{find_ui_setting, validate};
 use fluxdl::platform;
 use slint::{ModelRc, SharedString, VecModel, Weak};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 
-use crate::bridge_sync::{first_line_summary, set_recent_dirs_model};
-use crate::tray::SystemTray;
 use crate::ui_gen::{
     AppPrefsData, MainWindow, NoticeKind, RecentDirItem, SettingSearchHit, TaskFileRowData,
     TaskRowData,
 };
+use crate::win_shell::tray::SystemTray;
+
+use super::sync::{first_line_summary, set_recent_dirs_model};
 
 use super::{SharedUiState, lock_unpoisoned, send_cmd};
 
 /// Attaches task list models and wires all `MainWindow` callbacks to the background controller.
 pub fn wire_window(
     window: &MainWindow,
-    cmd_tx: &UnboundedSender<Command>,
+    cmd_tx: &Sender<Command>,
     exe_path: PathBuf,
     shared: &Arc<Mutex<SharedUiState>>,
     tray: &Arc<Mutex<Option<SystemTray>>>,
@@ -88,7 +89,7 @@ fn init_window_models_and_prefs(window: &MainWindow, shared: &Mutex<SharedUiStat
 
 pub(super) fn update_and_save_prefs(
     state: &Mutex<SharedUiState>,
-    tx: &UnboundedSender<Command>,
+    tx: &Sender<Command>,
     mutate: impl FnOnce(&mut UiPrefs),
 ) {
     let maybe_updated = {

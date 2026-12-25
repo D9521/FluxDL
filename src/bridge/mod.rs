@@ -3,6 +3,7 @@
 mod callbacks;
 mod selection;
 mod sink;
+pub mod sync;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -20,16 +21,18 @@ use fluxdl::view::filter::{
     filter_and_sort_completed, filter_and_sort_downloads,
 };
 use slint::{Model, SharedString, VecModel};
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::error::TrySendError;
 
-use crate::bridge_sync::{
+use crate::ui_gen::{MainWindow, NavPage};
+use crate::win_shell::single_instance::LaunchPayload;
+use crate::win_shell::tray::{SystemTray, format_tray_tooltip};
+
+use sync::{
     BannerPolicy, ModelUpdate, apply_backend_to_window, apply_launch_payload, apply_model_update,
     apply_settings_to_window, apply_sync_to_window, apply_update_status_to_window, clamp_u64_i32,
     clamp_usize_i32,
 };
-use crate::single_instance::LaunchPayload;
-use crate::tray::{SystemTray, format_tray_tooltip};
-use crate::ui_gen::{MainWindow, NavPage};
 
 pub use callbacks::wire_window;
 pub use sink::SlintUiSink;
@@ -145,10 +148,17 @@ pub fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Sends a command to the background controller, ignoring closure only during shutdown.
-pub fn send_cmd(tx: &UnboundedSender<Command>, cmd: Command) {
-    if tx.send(cmd).is_err() {
-        // Controller channel closes cleanly during application shutdown.
+/// Sends a command to the background controller, logging if the bounded queue saturates.
+pub fn send_cmd(tx: &Sender<Command>, cmd: Command) {
+    match tx.try_send(cmd) {
+        Ok(()) | Err(TrySendError::Closed(_)) => {
+            // Closed only during clean application shutdown.
+        }
+        Err(TrySendError::Full(dropped)) => {
+            fluxdl::logging::warn(&format!(
+                "controller command queue full; dropped {dropped:?}"
+            ));
+        }
     }
 }
 

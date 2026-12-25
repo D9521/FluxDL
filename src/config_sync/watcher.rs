@@ -6,12 +6,18 @@ use std::time::Duration;
 
 use notify::event::{MetadataKind, ModifyKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::mpsc::{self, Receiver, Sender};
 
 use super::split_parent_and_name;
 
 /// Default quiet period before coalesced file change notifications are emitted.
 pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(400);
+
+/// Bounded capacity for raw filesystem watch signals (duplicates coalesce naturally).
+pub const WATCHER_CHANNEL_CAPACITY: usize = 32;
+
+const DEBOUNCE_OUT_CAPACITY: usize = 4;
 
 /// Active filesystem watcher handle; dropping it stops watching.
 pub struct ConfWatcher {
@@ -25,7 +31,7 @@ pub struct ConfWatcher {
 /// # Errors
 ///
 /// Returns `notify::Error` if `conf` has no file name or the OS file watcher cannot be started.
-pub fn watch(conf: &Path, tx: UnboundedSender<()>) -> notify::Result<ConfWatcher> {
+pub fn watch(conf: &Path, tx: Sender<()>) -> notify::Result<ConfWatcher> {
     let Some((parent, file_name)) = split_parent_and_name(conf) else {
         return Err(notify::Error::generic("conf path has no file name"));
     };
@@ -37,8 +43,8 @@ pub fn watch(conf: &Path, tx: UnboundedSender<()>) -> notify::Result<ConfWatcher
             Err(err) => {
                 // On watcher buffer overflow or transient OS error, trigger a defensive resync.
                 crate::logging::warn(&format!("aria2.conf watcher error: {err}"));
-                if tx.send(()).is_err() {
-                    // Receiver already closed during shutdown or config switch.
+                if tx.try_send(()).is_err() {
+                    // Channel is either already queued with a pending signal or closed during teardown.
                 }
                 return;
             }
@@ -50,9 +56,9 @@ pub fn watch(conf: &Path, tx: UnboundedSender<()>) -> notify::Result<ConfWatcher
             .paths
             .iter()
             .any(|p| path_matches_file_name(p, &target_name))
-            && tx.send(()).is_err()
+            && tx.try_send(()).is_err()
         {
-            // Receiver already closed during shutdown or config switch.
+            // Channel is either already queued with a pending signal or closed during teardown.
         }
     })?;
 
@@ -62,8 +68,8 @@ pub fn watch(conf: &Path, tx: UnboundedSender<()>) -> notify::Result<ConfWatcher
 
 /// Coalesces bursts of notifications, emitting once after `dur` of inactivity following the last event.
 #[must_use]
-pub fn debounce(mut rx: UnboundedReceiver<()>, dur: Duration) -> UnboundedReceiver<()> {
-    let (out_tx, out_rx) = mpsc::unbounded_channel();
+pub fn debounce(mut rx: Receiver<()>, dur: Duration) -> Receiver<()> {
+    let (out_tx, out_rx) = mpsc::channel(DEBOUNCE_OUT_CAPACITY);
     tokio::spawn(async move {
         let timer = tokio::time::sleep(dur);
         tokio::pin!(timer);
@@ -75,8 +81,8 @@ pub fn debounce(mut rx: UnboundedReceiver<()>, dur: Duration) -> UnboundedReceiv
                 () = out_tx.closed() => break,
                 maybe_ev = rx.recv() => {
                     let Some(()) = maybe_ev else {
-                        if pending && out_tx.send(()).is_err() {
-                            // Receiver already closed during teardown.
+                        if pending && out_tx.try_send(()).is_err() {
+                            // Receiver already has a queued signal or closed during teardown.
                         }
                         break;
                     };
@@ -85,8 +91,9 @@ pub fn debounce(mut rx: UnboundedReceiver<()>, dur: Duration) -> UnboundedReceiv
                 }
                 () = &mut timer, if pending => {
                     pending = false;
-                    if out_tx.send(()).is_err() {
-                        break;
+                    match out_tx.try_send(()) {
+                        Ok(()) | Err(TrySendError::Full(())) => {}
+                        Err(TrySendError::Closed(())) => break,
                     }
                 }
             }
@@ -135,12 +142,12 @@ mod tests {
     #[tokio::test]
     async fn debounce_coalesces_burst_and_separates_spaced_events() {
         tokio::time::pause();
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(WATCHER_CHANNEL_CAPACITY);
         let dur = Duration::from_millis(400);
         let mut out = debounce(rx, dur);
 
         for _ in 0..10 {
-            tx.send(()).unwrap();
+            tx.try_send(()).unwrap();
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(out.try_recv().is_err());
@@ -149,11 +156,11 @@ mod tests {
         assert_eq!(out.try_recv(), Ok(()));
         assert!(out.try_recv().is_err());
 
-        tx.send(()).unwrap();
+        tx.try_send(()).unwrap();
         tokio::time::sleep(Duration::from_millis(450)).await;
         assert_eq!(out.try_recv(), Ok(()));
 
-        tx.send(()).unwrap();
+        tx.try_send(()).unwrap();
         tokio::time::sleep(Duration::from_millis(450)).await;
         assert_eq!(out.try_recv(), Ok(()));
         assert!(out.try_recv().is_err());
@@ -166,7 +173,7 @@ mod tests {
         let other = dir.path().join("unrelated.txt");
         std::fs::write(&conf, "split=5\n").unwrap();
 
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(WATCHER_CHANNEL_CAPACITY);
         let _watcher = watch(&conf, tx).unwrap();
 
         std::fs::write(&other, "hello").unwrap();

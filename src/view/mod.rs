@@ -1,6 +1,5 @@
-//! Pure-Rust presentation helpers (formatting and list diffing), independent of Slint.
+//! Pure-Rust presentation helpers (list diffing, filtering, and settings search), independent of Slint.
 
 pub mod diff;
 pub mod filter;
-pub mod format;
 pub mod settings_search;

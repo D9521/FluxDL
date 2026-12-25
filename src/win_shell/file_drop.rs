@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use fluxdl::platform::is_download_url;
 
-use crate::single_instance::LaunchPayload;
+use super::single_instance::LaunchPayload;
 
 /// Converts OS-dropped file paths into a [`LaunchPayload`] containing `.torrent` files and/or
 /// download URLs extracted from `.url` / `.txt` files.
@@ -265,7 +265,7 @@ pub fn attach_to_ui_window(
 ) {
     #[cfg(windows)]
     {
-        let hwnd = crate::taskbar::current_thread_main_hwnd();
+        let hwnd = super::taskbar::current_thread_main_hwnd();
         win_drop::attach(
             hwnd,
             std::sync::Arc::new(on_drop),

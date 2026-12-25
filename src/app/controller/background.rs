@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
 
 use crate::rpc_client::Aria2Rpc;
@@ -62,12 +62,12 @@ impl BackgroundJobs {
         port: u16,
         secret: String,
         internal_gids: InternalGidSet,
-        bg_tx: UnboundedSender<BgEvent>,
+        bg_tx: Sender<BgEvent>,
     ) {
         self.tracker_task = Some(tokio::spawn(async move {
             let mut rpc = Aria2Rpc::new(port, Some(secret));
             let res = fetch_public_trackers_raw(&mut rpc, &internal_gids).await;
-            let _sent = bg_tx.send(BgEvent::TrackersFetched(res));
+            let _sent = bg_tx.send(BgEvent::TrackersFetched(res)).await;
         }));
     }
 
@@ -78,16 +78,18 @@ impl BackgroundJobs {
         internal_gids: InternalGidSet,
         manual: bool,
         auto_install: bool,
-        bg_tx: UnboundedSender<BgEvent>,
+        bg_tx: Sender<BgEvent>,
     ) {
         self.update_task = Some(tokio::spawn(async move {
             let mut rpc = Aria2Rpc::new(port, Some(secret));
             let result = fetch_latest_release_info(&mut rpc, Some(&internal_gids)).await;
-            let _sent = bg_tx.send(BgEvent::UpdateChecked {
-                manual,
-                auto_install,
-                result,
-            });
+            let _sent = bg_tx
+                .send(BgEvent::UpdateChecked {
+                    manual,
+                    auto_install,
+                    result,
+                })
+                .await;
         }));
     }
 
@@ -98,17 +100,19 @@ impl BackgroundJobs {
         internal_gids: InternalGidSet,
         release: ReleaseInfo,
         defer_if_busy: bool,
-        bg_tx: UnboundedSender<BgEvent>,
+        bg_tx: Sender<BgEvent>,
     ) {
         self.update_task = Some(tokio::spawn(async move {
             let mut rpc = Aria2Rpc::new(port, Some(secret));
             let result =
                 download_and_stage_release_standalone(&mut rpc, &release, Some(&internal_gids))
                     .await;
-            let _sent = bg_tx.send(BgEvent::UpdateStaged {
-                defer_if_busy,
-                result,
-            });
+            let _sent = bg_tx
+                .send(BgEvent::UpdateStaged {
+                    defer_if_busy,
+                    result,
+                })
+                .await;
         }));
     }
 }
@@ -159,7 +163,7 @@ pub(super) struct UpdateContext<'a, S: UiSink> {
     pub endpoint: Option<(u16, String)>,
     pub internal_gids: &'a InternalGidSet,
     pub exe_dir: &'a Path,
-    pub bg_tx: &'a UnboundedSender<BgEvent>,
+    pub bg_tx: &'a Sender<BgEvent>,
     pub sink: &'a S,
 }
 

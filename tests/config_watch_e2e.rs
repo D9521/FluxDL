@@ -2,7 +2,7 @@ use std::fs;
 use std::time::Duration;
 
 use fluxdl::config_sync::template::ensure_initialized;
-use fluxdl::config_sync::watcher::{debounce, watch};
+use fluxdl::config_sync::watcher::{WATCHER_CHANNEL_CAPACITY, debounce, watch};
 use fluxdl::config_sync::{ConfigSync, ExternalChange};
 use tokio::sync::mpsc;
 
@@ -14,7 +14,7 @@ async fn config_watcher_debounces_burst_suppresses_self_write_and_handles_invali
 
     let mut sync = ConfigSync::load(&paths.conf).unwrap();
 
-    let (raw_tx, raw_rx) = mpsc::unbounded_channel();
+    let (raw_tx, raw_rx) = mpsc::channel(WATCHER_CHANNEL_CAPACITY);
     let _watcher = watch(&paths.conf, raw_tx).unwrap();
     let mut debounced = debounce(raw_rx, Duration::from_millis(400));
 
