@@ -1,0 +1,156 @@
+import { Theme } from "../theme.slint";
+import { FluxIconButton } from "controls.slint";
+
+/// Full-window modal backdrop with a centered, mouse-draggable dialog card clamped to window bounds.
+///
+/// Users can click and drag any empty card area or a `DialogDragHandle` in the header to reposition
+/// the dialog smoothly. Double-clicking a drag handle resets the dialog back to center.
+export component DraggableDialogCard inherits Rectangle {
+    in property <length> card-width: 540px;
+    in property <length> card-height: 400px;
+    in property <length> edge-margin: 8px;
+    callback backdrop-clicked();
+
+    property <length> drag-offset-x: 0px;
+    property <length> drag-offset-y: 0px;
+
+    property <length> clamped-width: Math.min(root.card-width, Math.max(300px, root.width - root.edge-margin * 2));
+    property <length> clamped-height: Math.min(root.card-height, Math.max(180px, root.height - root.edge-margin * 2));
+    property <length> base-x: (root.width - root.clamped-width) / 2;
+    property <length> base-y: (root.height - root.clamped-height) / 2;
+
+    public function drag-by(dx: length, dy: length) {
+        let max-x = Math.max(root.edge-margin, root.width - card.width - root.edge-margin);
+        let max-y = Math.max(root.edge-margin, root.height - card.height - root.edge-margin);
+        let next-x = Math.clamp(card.x + dx, root.edge-margin, max-x);
+        let next-y = Math.clamp(card.y + dy, root.edge-margin, max-y);
+        root.drag-offset-x = next-x - root.base-x;
+        root.drag-offset-y = next-y - root.base-y;
+    }
+
+    public function recenter() {
+        root.drag-offset-x = 0px;
+        root.drag-offset-y = 0px;
+    }
+
+    background: Theme.scrim;
+
+    // Absorb clicks behind modal card to dismiss dialog
+    TouchArea {
+        clicked => { root.backdrop-clicked(); }
+    }
+
+    card := Rectangle {
+        width: root.clamped-width;
+        height: root.clamped-height;
+        x: Math.clamp(
+            root.base-x + root.drag-offset-x,
+            root.edge-margin,
+            Math.max(root.edge-margin, root.width - self.width - root.edge-margin),
+        );
+        y: Math.clamp(
+            root.base-y + root.drag-offset-y,
+            root.edge-margin,
+            Math.max(root.edge-margin, root.height - self.height - root.edge-margin),
+        );
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.surface;
+        clip: true;
+
+        // Absorb interior clicks and allow dragging from any empty surface area
+        card-drag := TouchArea {
+            mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.default;
+            moved => {
+                if self.pressed {
+                    root.drag-by(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                }
+            }
+        }
+
+        @children
+    }
+}
+
+/// Draggable title bar with explicit vertical centering, symmetric padding, and optional close button.
+export component DialogHeader inherits Rectangle {
+    in property <string> title: "";
+    in property <bool> show-close: true;
+    callback close-clicked();
+    callback dragged(length, length);
+    callback recenter-requested();
+
+    height: 54px;
+    background: transparent;
+
+    header-drag := TouchArea {
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        moved => {
+            if self.pressed {
+                root.dragged(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+            }
+        }
+        double-clicked => {
+            root.recenter-requested();
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        padding-left: Theme.sp-5;
+        padding-right: Theme.sp-4;
+        padding-top: 10px;
+        padding-bottom: 10px;
+
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.title;
+                color: Theme.text;
+                font-size: Theme.fs-lg;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if root.show-close: VerticalLayout {
+                alignment: center;
+                FluxIconButton {
+                    icon: @image-url("../icons/close.svg");
+                    tooltip: @tr("Close");
+                    clicked => { root.close-clicked(); }
+                }
+            }
+        }
+    }
+}
+
+/// Fixed-height modal footer with a 1px top divider, explicit vertical centering, and symmetric padding.
+export component DialogFooter inherits Rectangle {
+    height: 56px;
+    background: transparent;
+
+    Rectangle {
+        y: 0px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    VerticalLayout {
+        alignment: center;
+        padding-left: Theme.sp-5;
+        padding-right: Theme.sp-5;
+        padding-top: 11px;
+        padding-bottom: 11px;
+
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+            alignment: end;
+            @children
+        }
+    }
+}

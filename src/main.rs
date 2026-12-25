@@ -41,8 +41,8 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 
 use bridge::{
     ActivePage, SharedUiState, SlintUiSink, apply_bundled_language, apply_launch_payload_to_window,
-    dispatch_to_ui, hydrate_window_from_state, lock_unpoisoned, release_hidden_ui_caches, send_cmd,
-    wire_window,
+    dispatch_to_ui, hydrate_window_from_state, lock_unpoisoned, release_hidden_ui_caches,
+    release_minimized_ui_caches, send_cmd, wire_window,
 };
 use single_instance::{LaunchPayload, parse_cli_args};
 use taskbar::compute_taskbar_progress;
@@ -63,6 +63,13 @@ fn with_ui_host(f: impl FnOnce(&Rc<WindowHost>)) {
     });
 }
 
+const CLIPBOARD_POLL_VISIBLE: Duration = Duration::from_millis(1200);
+const CLIPBOARD_POLL_HIDDEN: Duration = Duration::from_millis(2500);
+
+pub(crate) fn sync_clipboard_monitor(enabled: bool) {
+    with_ui_host(|host| host.sync_clipboard_monitor(enabled));
+}
+
 /// Manages the lazily-created Slint `MainWindow` on the UI thread so minimizing to the tray
 /// can tear down the window, framebuffer, and widget tree to minimize idle RAM usage.
 struct WindowHost {
@@ -72,6 +79,9 @@ struct WindowHost {
     trim_timer: RefCell<Option<Timer>>,
     shutdown_timer: RefCell<Option<Timer>>,
     clipboard_timer: RefCell<Option<Timer>>,
+    clipboard_interval: Cell<Option<Duration>>,
+    last_clipboard_seq: Cell<Option<u32>>,
+    window_minimized: Cell<bool>,
     quitting: Cell<bool>,
     cmd_tx: UnboundedSender<Command>,
     exe_path: PathBuf,
@@ -94,12 +104,63 @@ impl WindowHost {
             trim_timer: RefCell::new(None),
             shutdown_timer: RefCell::new(None),
             clipboard_timer: RefCell::new(None),
+            clipboard_interval: Cell::new(None),
+            last_clipboard_seq: Cell::new(platform::clipboard_sequence_number()),
+            window_minimized: Cell::new(false),
             quitting: Cell::new(false),
             cmd_tx,
             exe_path,
             shared,
             tray,
         })
+    }
+
+    fn is_ui_actively_visible(&self) -> bool {
+        self.window.borrow().is_some()
+            && self.teardown_timer.borrow().is_none()
+            && !self.window_minimized.get()
+    }
+
+    fn sync_clipboard_monitor(self: &Rc<Self>, enabled: bool) {
+        if self.quitting.get() || !enabled {
+            *self.clipboard_timer.borrow_mut() = None;
+            self.clipboard_interval.set(None);
+            return;
+        }
+        let target = if self.is_ui_actively_visible() {
+            CLIPBOARD_POLL_VISIBLE
+        } else {
+            CLIPBOARD_POLL_HIDDEN
+        };
+        if self.clipboard_timer.borrow().is_some() && self.clipboard_interval.get() == Some(target)
+        {
+            return;
+        }
+        self.last_clipboard_seq
+            .set(platform::clipboard_sequence_number());
+        *self.clipboard_timer.borrow_mut() =
+            Some(start_clipboard_monitor(self, &self.shared, target));
+        self.clipboard_interval.set(Some(target));
+    }
+
+    fn refresh_clipboard_monitor_cadence(self: &Rc<Self>) {
+        let enabled = lock_unpoisoned(&self.shared).prefs.watch_clipboard;
+        self.sync_clipboard_monitor(enabled);
+    }
+
+    fn on_window_minimized(self: &Rc<Self>, minimized: bool) {
+        if self.quitting.get() || self.window_minimized.replace(minimized) == minimized {
+            return;
+        }
+        if minimized {
+            send_cmd(&self.cmd_tx, Command::SetUiVisible(false));
+            release_minimized_ui_caches(&self.shared);
+            self.schedule_memory_trim(Duration::from_millis(200));
+        } else {
+            *self.trim_timer.borrow_mut() = None;
+            send_cmd(&self.cmd_tx, Command::SetUiVisible(true));
+        }
+        self.refresh_clipboard_monitor_cadence();
     }
 
     fn has_active_tray(&self) -> bool {
@@ -128,21 +189,25 @@ impl WindowHost {
             return Ok(());
         }
         let was_hiding = self.teardown_timer.borrow().is_some();
+        let was_minimized = self.window_minimized.replace(false);
         self.cancel_background_timers();
 
         if let Some(win) = self.window.borrow().as_ref() {
-            if was_hiding {
+            if was_hiding || was_minimized {
                 // Re-arm `weak_slot`, controller visibility, and hydrated models when
-                // `show_window` cancels a pending 50ms hide-to-tray teardown.
+                // `show_window` restores from minimized or cancels hide-to-tray teardown.
                 *lock_unpoisoned(&self.weak_slot) = Some(win.as_weak());
                 send_cmd(&self.cmd_tx, Command::SetUiVisible(true));
-                hydrate_window_from_state(win, &self.shared);
+                if was_hiding {
+                    hydrate_window_from_state(win, &self.shared);
+                }
             }
             restore_window(win);
             taskbar::attach_ui_thread_window();
             self.attach_file_drop_handler();
             self.sync_taskbar_from_state();
             apply_new_task_request(win, open_new_task, payload, &self.shared);
+            self.refresh_clipboard_monitor_cadence();
             return Ok(());
         }
 
@@ -166,27 +231,32 @@ impl WindowHost {
         self.sync_taskbar_from_state();
         apply_new_task_request(&win, open_new_task, payload, &self.shared);
         *self.window.borrow_mut() = Some(win);
+        self.refresh_clipboard_monitor_cadence();
         Ok(())
     }
 
     fn attach_file_drop_handler(self: &Rc<Self>) {
         let cmd_tx = self.cmd_tx.clone();
-        file_drop::attach_to_ui_window(move |paths| {
-            let (payload, extra_torrents) = file_drop::extract_payload_from_dropped_paths(&paths);
-            if !payload.is_empty() {
-                with_ui_host(|host| show_window_logged(host, true, Some(payload)));
-            }
-            for torrent_path in extra_torrents {
-                send_cmd(
-                    &cmd_tx,
-                    Command::AddTorrent {
-                        path: torrent_path,
-                        dir: None,
-                        options: fluxdl::app::command::TaskOptions::default(),
-                    },
-                );
-            }
-        });
+        file_drop::attach_to_ui_window(
+            move |paths| {
+                let (payload, extra_torrents) =
+                    file_drop::extract_payload_from_dropped_paths(&paths);
+                if !payload.is_empty() {
+                    with_ui_host(|host| show_window_logged(host, true, Some(payload)));
+                }
+                for torrent_path in extra_torrents {
+                    send_cmd(
+                        &cmd_tx,
+                        Command::AddTorrent {
+                            path: torrent_path,
+                            dir: None,
+                            options: fluxdl::app::command::TaskOptions::default(),
+                        },
+                    );
+                }
+            },
+            |minimized| with_ui_host(|host| host.on_window_minimized(minimized)),
+        );
     }
 
     fn bind_close_handler(self: &Rc<Self>, win: &MainWindow) {
@@ -221,6 +291,7 @@ impl WindowHost {
         }
 
         *lock_unpoisoned(&self.weak_slot) = None;
+        self.window_minimized.set(false);
         send_cmd(&self.cmd_tx, Command::SetUiVisible(false));
         release_hidden_ui_caches(&self.shared);
 
@@ -237,6 +308,7 @@ impl WindowHost {
             },
         );
         *self.teardown_timer.borrow_mut() = Some(teardown);
+        self.refresh_clipboard_monitor_cadence();
     }
 
     fn quit(self: &Rc<Self>) {
@@ -326,11 +398,11 @@ fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&shutdown_complete),
     );
     let backend_thread = spawn_backend_thread(startup.controller_cfg, cmd_rx, sink)?;
-    *host.clipboard_timer.borrow_mut() = Some(start_clipboard_monitor(&host, &shared_state));
 
     if cli.start_minimized && initial_payload.is_none() && host.has_active_tray() {
         send_cmd(&cmd_tx, Command::SetUiVisible(false));
         host.schedule_memory_trim(Duration::from_millis(500));
+        host.refresh_clipboard_monitor_cadence();
     } else {
         host.show_window(false, None)?;
         host.schedule_memory_trim(Duration::from_millis(1500));
@@ -441,13 +513,24 @@ fn spawn_backend_thread(
         })
 }
 
-fn start_clipboard_monitor(host: &Rc<WindowHost>, shared: &Arc<Mutex<SharedUiState>>) -> Timer {
+fn start_clipboard_monitor(
+    host: &Rc<WindowHost>,
+    shared: &Arc<Mutex<SharedUiState>>,
+    interval: Duration,
+) -> Timer {
     let timer = Timer::default();
     let host_ref = Rc::clone(host);
     let state = Arc::clone(shared);
-    timer.start(TimerMode::Repeated, Duration::from_millis(900), move || {
+    timer.start(TimerMode::Repeated, interval, move || {
         if host_ref.quitting.get() {
             return;
+        }
+        // Fast O(1) sequence check avoids opening/locking the OS clipboard when nothing changed.
+        if let Some(seq) = platform::clipboard_sequence_number() {
+            if host_ref.last_clipboard_seq.get() == Some(seq) {
+                return;
+            }
+            host_ref.last_clipboard_seq.set(Some(seq));
         }
         let (watch_enabled, backend_connected) = {
             let g = lock_unpoisoned(&state);
@@ -514,8 +597,16 @@ fn cleanup_before_exit(
     }
 
     send_cmd(cmd_tx, Command::Shutdown);
-    // Only block on joining the backend thread when it actually finished graceful shutdown;
-    // if the 8s fallback timer fired due to a hung backend, let the OS reclaim it on exit.
+    // If the event loop exited abnormally before `ShutdownComplete`, wait briefly (up to 2s)
+    // so `aria2.saveSession` and pending `ui.ini` flushes can finish cleanly.
+    if !shutdown_complete.load(Ordering::Acquire) {
+        for _ in 0..80 {
+            if shutdown_complete.load(Ordering::Acquire) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
     if shutdown_complete.load(Ordering::Acquire)
         && let Err(err) = backend_thread.join()
     {

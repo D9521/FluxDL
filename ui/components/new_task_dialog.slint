@@ -1,6 +1,9 @@
-import { ScrollView, TextEdit } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme, RecentDirItem, NewTaskOptionsData } from "../theme.slint";
-import { FluxButton, FluxIconButton, FluxTextField, ButtonVariant } from "controls.slint";
+import { FluxButton, FluxIconButton, ButtonVariant } from "controls.slint";
+import { DraggableDialogCard, DialogHeader, DialogFooter } from "dialog_chrome.slint";
+import { FluxTextArea } from "text_area.slint";
+import { NewTaskAdvancedPanel } from "new_task_advanced.slint";
 
 export component NewTaskDialog inherits Rectangle {
     in-out property <bool> open: false;
@@ -11,13 +14,9 @@ export component NewTaskDialog inherits Rectangle {
     in property <string> default-dir: "";
     in property <[RecentDirItem]> recent-dirs: [];
 
-    // U1: Collapsible per-task advanced options
+    // Collapsible per-task advanced options
     in-out property <bool> show-advanced: false;
-    in-out property <string> opt-out-filename: "";
-    in-out property <string> opt-referer: "";
-    in-out property <string> opt-cookie: "";
-    in-out property <string> opt-proxy: "";
-    in-out property <string> opt-max-conn: "";
+    in-out property <NewTaskOptionsData> options;
     in property <int> submit-seq: 0;
 
     pure callback is-non-blank(string) -> bool;
@@ -28,7 +27,7 @@ export component NewTaskDialog inherits Rectangle {
     property <bool> can-submit: torrent-path != "" || root.is-non-blank(uris-text);
 
     init => {
-        uri-edit.focus();
+        uri-edit.focus-input();
     }
 
     changed submit-seq => {
@@ -42,11 +41,23 @@ export component NewTaskDialog inherits Rectangle {
         root.torrent-path = "";
         root.torrent-name = "";
         root.save-dir = "";
-        root.opt-out-filename = "";
-        root.opt-referer = "";
-        root.opt-cookie = "";
-        root.opt-proxy = "";
-        root.opt-max-conn = "";
+        root.options = {
+            out-filename: "",
+            user-agent: "",
+            referer: "",
+            cookie: "",
+            custom-headers: "",
+            http-user: "",
+            http-passwd: "",
+            proxy: "",
+            max-conn: "",
+            split: "",
+            min-split-size: "",
+            max-download-limit: "",
+            checksum: "",
+            start-paused: false,
+            allow-overwrite: false,
+        };
         root.show-advanced = false;
     }
 
@@ -56,354 +67,234 @@ export component NewTaskDialog inherits Rectangle {
                 root.uris-text,
                 root.torrent-path,
                 root.save-dir,
-                {
-                    out-filename: root.opt-out-filename,
-                    referer: root.opt-referer,
-                    cookie: root.opt-cookie,
-                    proxy: root.opt-proxy,
-                    max-conn: root.opt-max-conn,
-                },
+                root.options,
             );
             root.clear-fields();
             root.open = false;
         }
     }
 
-    property <length> base-height: recent-dirs.length > 0 ? 414px : 382px;
-    property <length> target-height: show-advanced ? Math.min(596px, root.height - 28px) : Math.min(base-height, root.height - 28px);
+    property <length> base-height: recent-dirs.length > 0 ? 430px : 394px;
+    property <length> target-height: show-advanced
+        ? Math.min(620px, root.height - 28px)
+        : Math.min(base-height, root.height - 28px);
 
-    background: Theme.scrim;
-
-    // Absorb clicks behind modal card
-    TouchArea {
-        clicked => { root.open = false; }
-    }
-
-    Rectangle {
-        width: 540px;
-        height: root.target-height;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: Theme.radius-lg;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: Theme.surface;
-
-        // Prevent clicks inside card from dismissing modal
-        TouchArea {}
+    modal := DraggableDialogCard {
+        width: parent.width;
+        height: parent.height;
+        card-width: 568px;
+        card-height: root.target-height;
+        backdrop-clicked => { root.open = false; }
 
         VerticalLayout {
-            padding: Theme.sp-5;
-            spacing: Theme.sp-3;
-
-            HorizontalLayout {
-                Text {
-                    horizontal-stretch: 1;
-                    text: @tr("New Download Task");
-                    color: Theme.text;
-                    font-size: Theme.fs-lg;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    FluxIconButton {
-                        icon: @image-url("../icons/close.svg");
-                        tooltip: @tr("Close");
-                        clicked => { root.open = false; }
-                    }
-                }
+            DialogHeader {
+                title: @tr("New Download Task");
+                close-clicked => { root.open = false; }
+                dragged(dx, dy) => { modal.drag-by(dx, dy); }
+                recenter-requested => { modal.recenter(); }
             }
 
-            ScrollView {
+            // Dedicated right gutter keeps scrollbars cleanly separated from control borders
+            VerticalLayout {
                 vertical-stretch: 1;
+                padding-left: Theme.sp-5;
+                padding-right: 6px;
+                padding-bottom: Theme.sp-3;
 
-                VerticalLayout {
-                    spacing: Theme.sp-3;
-                    padding-right: 4px;
+                ScrollView {
+                    vertical-stretch: 1;
 
-                    Text {
-                        text: @tr("HTTP/HTTPS URLs or Magnet links (one per line)");
-                        color: Theme.text-2;
-                        font-size: Theme.fs-sm;
-                    }
+                    VerticalLayout {
+                        padding-left: 2px;
+                        padding-right: 20px;
+                        padding-top: 2px;
+                        padding-bottom: 4px;
+                        spacing: Theme.sp-3;
 
-                    uri-edit := TextEdit {
-                        height: 92px;
-                        text <=> root.uris-text;
-                        placeholder-text: @tr("https://example.com/file.iso\nmagnet:?xt=urn:btih:...");
-                        font-size: Theme.fs-md;
-                    }
-
-                    // .torrent file selector
-                    HorizontalLayout {
-                        spacing: Theme.sp-2;
-
-                        FluxButton {
-                            text: @tr("Choose .torrent file…");
-                            icon: @image-url("../icons/torrent.svg");
-                            has-icon: true;
-                            variant: ButtonVariant.secondary;
-                            compact: true;
-                            clicked => { root.pick-torrent(); }
+                        Text {
+                            text: @tr("HTTP/HTTPS URLs or Magnet links (one per line)");
+                            color: Theme.text-2;
+                            font-size: Theme.fs-sm;
                         }
 
-                        if torrent-name != "": Rectangle {
-                            horizontal-stretch: 1;
-                            height: 28px;
-                            border-radius: Theme.radius-sm;
-                            background: Theme.accent-soft;
+                        uri-edit := FluxTextArea {
+                            height: 96px;
+                            text <=> root.uris-text;
+                            placeholder: @tr("https://example.com/file.iso\nmagnet:?xt=urn:btih:...");
+                            font-size: Theme.fs-md;
+                        }
 
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 4px;
-                                spacing: 4px;
+                        // .torrent file selector
+                        HorizontalLayout {
+                            spacing: Theme.sp-2;
 
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: torrent-name;
-                                    color: Theme.accent;
-                                    font-size: Theme.fs-sm;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
+                            FluxButton {
+                                text: @tr("Choose .torrent file…");
+                                icon: @image-url("../icons/torrent.svg");
+                                has-icon: true;
+                                variant: ButtonVariant.secondary;
+                                compact: true;
+                                clicked => { root.pick-torrent(); }
+                            }
 
-                                VerticalLayout {
-                                    alignment: center;
-                                    FluxIconButton {
-                                        icon: @image-url("../icons/close.svg");
-                                        tooltip: @tr("Remove torrent");
-                                        clicked => {
-                                            root.torrent-path = "";
-                                            root.torrent-name = "";
+                            if torrent-name != "": Rectangle {
+                                horizontal-stretch: 1;
+                                height: 28px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.accent-soft;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 4px;
+                                    spacing: 4px;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: torrent-name;
+                                        color: Theme.accent;
+                                        font-size: Theme.fs-sm;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        FluxIconButton {
+                                            icon: @image-url("../icons/close.svg");
+                                            tooltip: @tr("Remove torrent");
+                                            clicked => {
+                                                root.torrent-path = "";
+                                                root.torrent-name = "";
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // Save location row
-                    HorizontalLayout {
-                        spacing: Theme.sp-2;
-
-                        Text {
-                            text: @tr("Save to");
-                            color: Theme.text-2;
-                            font-size: Theme.fs-sm;
-                            vertical-alignment: center;
-                        }
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: save-dir != "" ? save-dir : default-dir;
-                            color: Theme.text;
-                            font-size: Theme.fs-sm;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-
-                        FluxButton {
-                            text: @tr("Change…");
-                            variant: ButtonVariant.secondary;
-                            compact: true;
-                            clicked => { root.pick-save-dir(); }
-                        }
-                    }
-
-                    // U2: Recent save folder quick-pick tags
-                    if recent-dirs.length > 0: HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-
-                        Text {
-                            text: @tr("Recent:");
-                            color: Theme.text-3;
-                            font-size: Theme.fs-xs;
-                            vertical-alignment: center;
-                        }
-
-                        for item in recent-dirs: Rectangle {
-                            height: 22px;
-                            max-width: 112px;
-                            border-radius: 4px;
-                            border-width: 1px;
-                            border-color: (root.save-dir == item.path || (root.save-dir == "" && root.default-dir == item.path))
-                                ? Theme.accent
-                                : Theme.border;
-                            background: (root.save-dir == item.path || (root.save-dir == "" && root.default-dir == item.path))
-                                ? Theme.accent-soft
-                                : (dir-touch.has-hover ? Theme.surface-hover : Theme.bg);
-                            animate background { duration: Theme.anim; }
-
-                            HorizontalLayout {
-                                padding-left: 7px;
-                                padding-right: 7px;
-
-                                Text {
-                                    text: item.label;
-                                    color: (root.save-dir == item.path || (root.save-dir == "" && root.default-dir == item.path))
-                                        ? Theme.accent
-                                        : Theme.text-2;
-                                    font-size: Theme.fs-xs;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-                            }
-
-                            dir-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.save-dir = item.path; }
-                            }
-                        }
-                    }
-
-                    // U1: Collapsible Advanced options toggle
-                    Rectangle {
-                        height: 26px;
-                        border-radius: Theme.radius-sm;
-                        background: adv-toggle.has-hover ? Theme.surface-hover : transparent;
-                        animate background { duration: Theme.anim; }
-
+                        // Save location row
                         HorizontalLayout {
-                            padding-left: 4px;
-                            padding-right: 4px;
-                            spacing: 6px;
-                            alignment: start;
+                            spacing: Theme.sp-2;
 
-                            VerticalLayout {
-                                alignment: center;
-                                Image {
-                                    source: root.show-advanced
-                                        ? @image-url("../icons/chevron-down.svg")
-                                        : @image-url("../icons/chevron-right.svg");
-                                    width: 14px;
-                                    height: 14px;
-                                    colorize: Theme.text-2;
-                                }
+                            Text {
+                                text: @tr("Save to");
+                                color: Theme.text-2;
+                                font-size: Theme.fs-sm;
+                                vertical-alignment: center;
                             }
 
                             Text {
-                                text: @tr("Advanced options");
-                                color: Theme.text-2;
+                                horizontal-stretch: 1;
+                                text: save-dir != "" ? save-dir : default-dir;
+                                color: Theme.text;
                                 font-size: Theme.fs-sm;
-                                font-weight: 500;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            FluxButton {
+                                text: @tr("Change…");
+                                variant: ButtonVariant.secondary;
+                                compact: true;
+                                clicked => { root.pick-save-dir(); }
+                            }
+                        }
+
+                        // Recent save folder quick-pick tags
+                        if recent-dirs.length > 0: HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+
+                            Text {
+                                text: @tr("Recent:");
+                                color: Theme.text-3;
+                                font-size: Theme.fs-xs;
                                 vertical-alignment: center;
                             }
+
+                            for item in recent-dirs: Rectangle {
+                                height: 22px;
+                                max-width: 84px;
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: (root.save-dir == item.path || (root.save-dir == "" && root.default-dir == item.path))
+                                    ? Theme.accent
+                                    : Theme.border;
+                                background: (root.save-dir == item.path || (root.save-dir == "" && root.default-dir == item.path))
+                                    ? Theme.accent-soft
+                                    : (dir-touch.has-hover ? Theme.surface-hover : Theme.bg);
+                                animate background { duration: Theme.anim; }
+
+                                HorizontalLayout {
+                                    padding-left: 7px;
+                                    padding-right: 7px;
+
+                                    Text {
+                                        text: item.label;
+                                        color: (root.save-dir == item.path || (root.save-dir == "" && root.default-dir == item.path))
+                                            ? Theme.accent
+                                            : Theme.text-2;
+                                        font-size: Theme.fs-xs;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                dir-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.save-dir = item.path; }
+                                }
+                            }
                         }
 
-                        adv-toggle := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.show-advanced = !root.show-advanced; }
+                        // Collapsible Advanced options toggle
+                        Rectangle {
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: adv-toggle.has-hover ? Theme.surface-hover : transparent;
+                            animate background { duration: Theme.anim; }
+
+                            HorizontalLayout {
+                                padding-left: 4px;
+                                padding-right: 4px;
+                                spacing: 6px;
+                                alignment: start;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        source: root.show-advanced
+                                            ? @image-url("../icons/chevron-down.svg")
+                                            : @image-url("../icons/chevron-right.svg");
+                                        width: 14px;
+                                        height: 14px;
+                                        colorize: Theme.text-2;
+                                    }
+                                }
+
+                                Text {
+                                    text: @tr("Advanced options");
+                                    color: Theme.text-2;
+                                    font-size: Theme.fs-sm;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            adv-toggle := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.show-advanced = !root.show-advanced; }
+                            }
                         }
-                    }
 
-                    if root.show-advanced: Rectangle {
-                        border-radius: Theme.radius-md;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        background: Theme.bg;
-
-                        VerticalLayout {
-                            padding: Theme.sp-3;
-                            spacing: Theme.sp-2;
-
-                            HorizontalLayout {
-                                spacing: Theme.sp-2;
-                                Text {
-                                    width: 112px;
-                                    text: @tr("Custom filename");
-                                    color: Theme.text-2;
-                                    font-size: Theme.fs-xs;
-                                    vertical-alignment: center;
-                                }
-                                FluxTextField {
-                                    horizontal-stretch: 1;
-                                    height: 28px;
-                                    text <=> root.opt-out-filename;
-                                    placeholder: @tr("Single URL only (e.g. archive.zip)");
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: Theme.sp-2;
-                                Text {
-                                    width: 112px;
-                                    text: @tr("Referer");
-                                    color: Theme.text-2;
-                                    font-size: Theme.fs-xs;
-                                    vertical-alignment: center;
-                                }
-                                FluxTextField {
-                                    horizontal-stretch: 1;
-                                    height: 28px;
-                                    text <=> root.opt-referer;
-                                    placeholder: "https://example.com/";
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: Theme.sp-2;
-                                Text {
-                                    width: 112px;
-                                    text: @tr("Cookie");
-                                    color: Theme.text-2;
-                                    font-size: Theme.fs-xs;
-                                    vertical-alignment: center;
-                                }
-                                FluxTextField {
-                                    horizontal-stretch: 1;
-                                    height: 28px;
-                                    text <=> root.opt-cookie;
-                                    placeholder: "session=abc; token=xyz";
-                                }
-                            }
-
-                            HorizontalLayout {
-                                spacing: Theme.sp-2;
-
-                                Text {
-                                    width: 112px;
-                                    text: @tr("Task proxy");
-                                    color: Theme.text-2;
-                                    font-size: Theme.fs-xs;
-                                    vertical-alignment: center;
-                                }
-                                FluxTextField {
-                                    horizontal-stretch: 1;
-                                    height: 28px;
-                                    text <=> root.opt-proxy;
-                                    placeholder: "http://127.0.0.1:7890";
-                                }
-
-                                Text {
-                                    text: @tr("Connections");
-                                    color: Theme.text-2;
-                                    font-size: Theme.fs-xs;
-                                    vertical-alignment: center;
-                                }
-                                FluxTextField {
-                                    width: 56px;
-                                    height: 28px;
-                                    text <=> root.opt-max-conn;
-                                    placeholder: "1–16";
-                                }
-                            }
+                        if root.show-advanced: NewTaskAdvancedPanel {
+                            options <=> root.options;
                         }
                     }
                 }
             }
 
-            Rectangle {
-                height: 1px;
-                background: Theme.border;
-            }
-
-            HorizontalLayout {
-                spacing: Theme.sp-2;
-                alignment: end;
-
+            DialogFooter {
                 FluxButton {
                     text: @tr("Cancel");
                     variant: ButtonVariant.secondary;

@@ -11,7 +11,7 @@ use slint::{ComponentHandle, Model, SharedString, VecModel};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::bridge_sync::{path_display_name, set_recent_dirs_model, set_settings_search_results};
-use crate::ui_gen::{MainWindow, NoticeKind, TaskFileRowData};
+use crate::ui_gen::{MainWindow, NewTaskOptionsData, NoticeKind, TaskFileRowData};
 
 use super::super::{
     ListSyncScope, SharedUiState, lock_unpoisoned, send_cmd, sync_task_lists_on_ui,
@@ -143,13 +143,7 @@ fn wire_submit_new_task(
             }
         }
 
-        let options = TaskOptions {
-            out: non_empty_trimmed(raw_opts.out_filename.as_str()),
-            referer: non_empty_trimmed(raw_opts.referer.as_str()),
-            cookie: non_empty_trimmed(raw_opts.cookie.as_str()),
-            all_proxy: non_empty_trimmed(raw_opts.proxy.as_str()),
-            max_connection_per_server: non_empty_trimmed(raw_opts.max_conn.as_str()),
-        };
+        let options = map_new_task_options(&raw_opts);
 
         let uris: Vec<String> = uris_text
             .as_str()
@@ -181,6 +175,26 @@ fn wire_submit_new_task(
             );
         }
     });
+}
+
+fn map_new_task_options(raw_opts: &NewTaskOptionsData) -> TaskOptions {
+    TaskOptions {
+        out: non_empty_trimmed(raw_opts.out_filename.as_str()),
+        user_agent: non_empty_trimmed(raw_opts.user_agent.as_str()),
+        referer: non_empty_trimmed(raw_opts.referer.as_str()),
+        cookie: non_empty_trimmed(raw_opts.cookie.as_str()),
+        custom_headers: non_empty_trimmed(raw_opts.custom_headers.as_str()),
+        http_user: non_empty_trimmed(raw_opts.http_user.as_str()),
+        http_passwd: non_empty_trimmed(raw_opts.http_passwd.as_str()),
+        all_proxy: non_empty_trimmed(raw_opts.proxy.as_str()),
+        max_connection_per_server: non_empty_trimmed(raw_opts.max_conn.as_str()),
+        split: non_empty_trimmed(raw_opts.split.as_str()),
+        min_split_size: non_empty_trimmed(raw_opts.min_split_size.as_str()),
+        max_download_limit: non_empty_trimmed(raw_opts.max_download_limit.as_str()),
+        checksum: non_empty_trimmed(raw_opts.checksum.as_str()),
+        start_paused: raw_opts.start_paused,
+        allow_overwrite: raw_opts.allow_overwrite,
+    }
 }
 
 fn wire_torrent_picker(window: &MainWindow) {

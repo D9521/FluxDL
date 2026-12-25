@@ -1,5 +1,6 @@
 import { Theme } from "../theme.slint";
 import { FluxButton, FluxCheckbox, ButtonVariant } from "controls.slint";
+import { DraggableDialogCard, DialogHeader, DialogFooter } from "dialog_chrome.slint";
 
 export component ConfirmDeleteDialog inherits Rectangle {
     in-out property <bool> open: false;
@@ -20,8 +21,6 @@ export component ConfirmDeleteDialog inherits Rectangle {
         root.open = false;
     }
 
-    background: Theme.scrim;
-
     dialog-focus := FocusScope {
         width: parent.width;
         height: parent.height;
@@ -33,54 +32,46 @@ export component ConfirmDeleteDialog inherits Rectangle {
             reject
         }
 
-        TouchArea {
-            clicked => { root.open = false; }
-        }
-
-        Rectangle {
-            width: 420px;
-            height: clamp(delete-content.preferred-height, 196px, 340px);
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            border-radius: Theme.radius-lg;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.surface;
-
-            TouchArea {}
+        modal := DraggableDialogCard {
+            width: parent.width;
+            height: parent.height;
+            card-width: 432px;
+            card-height: Math.clamp(delete-content.preferred-height, 206px, 340px);
+            backdrop-clicked => { root.open = false; }
 
             delete-content := VerticalLayout {
-                padding: Theme.sp-5;
-                spacing: Theme.sp-3;
-
-                Text {
-                    text: root.batch-count > 1
+                DialogHeader {
+                    title: root.batch-count > 1
                         ? @tr("Delete {0} Tasks", root.batch-count)
                         : @tr("Delete Task");
-                    color: Theme.text;
-                    font-size: Theme.fs-lg;
-                    font-weight: 600;
+                    close-clicked => { root.open = false; }
+                    dragged(dx, dy) => { modal.drag-by(dx, dy); }
+                    recenter-requested => { modal.recenter(); }
                 }
 
-                Text {
-                    text: root.batch-count > 1
-                        ? @tr("Are you sure you want to delete {0} selected tasks?", root.batch-count)
-                        : @tr("Are you sure you want to delete \"{0}\"?", task-name);
-                    color: Theme.text-2;
-                    font-size: Theme.fs-md;
-                    wrap: word-wrap;
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    padding-left: Theme.sp-5;
+                    padding-right: Theme.sp-5;
+                    padding-bottom: Theme.sp-4;
+                    spacing: Theme.sp-3;
+
+                    Text {
+                        text: root.batch-count > 1
+                            ? @tr("Are you sure you want to delete {0} selected tasks?", root.batch-count)
+                            : @tr("Are you sure you want to delete \"{0}\"?", task-name);
+                        color: Theme.text-2;
+                        font-size: Theme.fs-md;
+                        wrap: word-wrap;
+                    }
+
+                    FluxCheckbox {
+                        checked <=> root.delete-files;
+                        label: @tr("Also delete local files");
+                    }
                 }
 
-                FluxCheckbox {
-                    checked <=> root.delete-files;
-                    label: @tr("Also delete local files");
-                }
-
-                HorizontalLayout {
-                    padding-top: Theme.sp-2;
-                    spacing: Theme.sp-2;
-                    alignment: end;
-
+                DialogFooter {
                     FluxButton {
                         text: @tr("Cancel");
                         variant: ButtonVariant.secondary;
@@ -112,8 +103,6 @@ export component ConfirmClearCompletedDialog inherits Rectangle {
         root.open = false;
     }
 
-    background: Theme.scrim;
-
     dialog-focus := FocusScope {
         width: parent.width;
         height: parent.height;
@@ -125,45 +114,36 @@ export component ConfirmClearCompletedDialog inherits Rectangle {
             reject
         }
 
-        TouchArea {
-            clicked => { root.open = false; }
-        }
-
-        Rectangle {
-            width: 420px;
-            height: clamp(clear-content.preferred-height, 176px, 280px);
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            border-radius: Theme.radius-lg;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.surface;
-
-            TouchArea {}
+        modal := DraggableDialogCard {
+            width: parent.width;
+            height: parent.height;
+            card-width: 432px;
+            card-height: Math.clamp(clear-content.preferred-height, 184px, 280px);
+            backdrop-clicked => { root.open = false; }
 
             clear-content := VerticalLayout {
-                padding: Theme.sp-5;
-                spacing: Theme.sp-3;
-
-                Text {
-                    text: @tr("Clear Completed History");
-                    color: Theme.text;
-                    font-size: Theme.fs-lg;
-                    font-weight: 600;
+                DialogHeader {
+                    title: @tr("Clear Completed History");
+                    close-clicked => { root.open = false; }
+                    dragged(dx, dy) => { modal.drag-by(dx, dy); }
+                    recenter-requested => { modal.recenter(); }
                 }
 
-                Text {
-                    text: @tr("Remove all {0} completed records from the list? Local downloaded files will NOT be deleted.", count);
-                    color: Theme.text-2;
-                    font-size: Theme.fs-md;
-                    wrap: word-wrap;
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    padding-left: Theme.sp-5;
+                    padding-right: Theme.sp-5;
+                    padding-bottom: Theme.sp-4;
+
+                    Text {
+                        text: @tr("Remove all {0} completed records from the list? Local downloaded files will NOT be deleted.", count);
+                        color: Theme.text-2;
+                        font-size: Theme.fs-md;
+                        wrap: word-wrap;
+                    }
                 }
 
-                HorizontalLayout {
-                    padding-top: Theme.sp-2;
-                    spacing: Theme.sp-2;
-                    alignment: end;
-
+                DialogFooter {
                     FluxButton {
                         text: @tr("Cancel");
                         variant: ButtonVariant.secondary;

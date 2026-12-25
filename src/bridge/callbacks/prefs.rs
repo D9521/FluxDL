@@ -53,14 +53,18 @@ fn wire_bool_and_enum_prefs(
         } else {
             None
         };
-        let updated = {
+        let maybe_updated = {
             let mut g = lock_unpoisoned(&state);
+            let changed = g.prefs.watch_clipboard != enabled;
             g.prefs.watch_clipboard = enabled;
             // Snapshot current clipboard when enabling so stale links do not pop up immediately.
             g.last_seen_clipboard = current_clip;
-            g.prefs.clone()
+            changed.then(|| g.prefs.clone())
         };
-        send_cmd(&tx, Command::SavePrefs(updated));
+        crate::sync_clipboard_monitor(enabled);
+        if let Some(updated) = maybe_updated {
+            send_cmd(&tx, Command::SavePrefs(updated));
+        }
     });
     let (tx, state) = (cmd_tx.clone(), Arc::clone(shared));
     window.on_set_default_delete_files(move |v| {
@@ -148,11 +152,12 @@ fn wire_language_callback(
     window.on_set_language(move |idx| {
         let lang = Lang::from_index(idx);
         apply_bundled_language(lang);
-        let (updated, stat, settings_q) = {
+        let (maybe_updated, stat, settings_q) = {
             let mut g = lock_unpoisoned(&state);
+            let changed = g.prefs.language != lang;
             g.prefs.language = lang;
             (
-                g.prefs.clone(),
+                changed.then(|| g.prefs.clone()),
                 g.last_stat.clone(),
                 g.settings_search_query.clone(),
             )
@@ -169,6 +174,8 @@ fn wire_language_callback(
         {
             set_settings_search_results(&win, search_settings(&settings_q, lang, 8));
         }
-        send_cmd(&tx, Command::SavePrefs(updated));
+        if let Some(updated) = maybe_updated {
+            send_cmd(&tx, Command::SavePrefs(updated));
+        }
     });
 }

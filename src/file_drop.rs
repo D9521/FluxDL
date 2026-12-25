@@ -72,7 +72,7 @@ fn collect_urls_from_text_file(path: &Path, out: &mut Vec<String>) {
 
 #[cfg(windows)]
 mod win_drop {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::{OsString, c_void};
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
@@ -81,7 +81,8 @@ mod win_drop {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, GWLP_WNDPROC, SetWindowLongPtrW, WM_DROPFILES, WM_NCDESTROY, WNDPROC,
+        CallWindowProcW, GWLP_WNDPROC, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
+        SetWindowLongPtrW, WM_DROPFILES, WM_NCDESTROY, WM_SIZE, WNDPROC,
     };
 
     #[link(name = "ole32")]
@@ -91,20 +92,23 @@ mod win_drop {
     }
 
     type DropCallback = Arc<dyn Fn(Vec<PathBuf>) + 'static>;
+    type MinimizeCallback = Arc<dyn Fn(bool) + 'static>;
 
     struct InstalledHook {
         hwnd: HWND,
         orig_proc: WNDPROC,
         on_drop: DropCallback,
+        on_minimized: MinimizeCallback,
+        last_minimized: Cell<bool>,
     }
 
     thread_local! {
         static DROP_HOOK: RefCell<Option<InstalledHook>> = const { RefCell::new(None) };
     }
 
-    /// Installs a `WM_DROPFILES` hook on `hwnd` (UI thread only), revoking winit's default
-    /// OLE drop target if registered so Windows Explorer drops reach `on_drop`.
-    pub fn attach(hwnd: HWND, on_drop: DropCallback) {
+    /// Installs a `WM_DROPFILES` + `WM_SIZE` hook on `hwnd` (UI thread only), revoking winit's
+    /// default OLE drop target if registered so Windows Explorer drops reach `on_drop`.
+    pub fn attach(hwnd: HWND, on_drop: DropCallback, on_minimized: MinimizeCallback) {
         if hwnd.is_null() {
             return;
         }
@@ -144,6 +148,8 @@ mod win_drop {
                 hwnd,
                 orig_proc,
                 on_drop,
+                on_minimized,
+                last_minimized: Cell::new(false),
             });
         });
     }
@@ -170,13 +176,27 @@ mod win_drop {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        let (orig_proc, callback) = DROP_HOOK.with(|cell| {
+        let (orig_proc, drop_cb, min_cb) = DROP_HOOK.with(|cell| {
             let borrowed = cell.borrow();
             match borrowed.as_ref() {
                 Some(hook) if hook.hwnd == hwnd => {
-                    (hook.orig_proc, Some(Arc::clone(&hook.on_drop)))
+                    let min_event = if msg == WM_SIZE {
+                        let size_type = u32::try_from(wparam).unwrap_or(u32::MAX);
+                        let next_min = match size_type {
+                            SIZE_MINIMIZED => Some(true),
+                            SIZE_RESTORED | SIZE_MAXIMIZED => Some(false),
+                            _ => None,
+                        };
+                        next_min.and_then(|next| {
+                            (hook.last_minimized.replace(next) != next)
+                                .then(|| (Arc::clone(&hook.on_minimized), next))
+                        })
+                    } else {
+                        None
+                    };
+                    (hook.orig_proc, Some(Arc::clone(&hook.on_drop)), min_event)
                 }
-                _ => (None, None),
+                _ => (None, None, None),
             }
         });
 
@@ -184,11 +204,15 @@ mod win_drop {
             let hdrop = wparam as *mut c_void as HDROP;
             let paths = read_dropped_paths(hdrop);
             if !paths.is_empty()
-                && let Some(cb) = callback
+                && let Some(cb) = drop_cb
             {
                 let _res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(paths)));
             }
             return 0;
+        }
+
+        if let Some((cb, minimized)) = min_cb {
+            let _res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(minimized)));
         }
 
         if msg == WM_NCDESTROY {
@@ -234,16 +258,23 @@ mod win_drop {
     }
 }
 
-/// Attaches native drag-and-drop file handling to the active top-level window on the UI thread.
-pub fn attach_to_ui_window(on_drop: impl Fn(Vec<PathBuf>) + 'static) {
+/// Attaches native drag-and-drop and minimize/restore hooks to the active top-level window.
+pub fn attach_to_ui_window(
+    on_drop: impl Fn(Vec<PathBuf>) + 'static,
+    on_minimized: impl Fn(bool) + 'static,
+) {
     #[cfg(windows)]
     {
         let hwnd = crate::taskbar::current_thread_main_hwnd();
-        win_drop::attach(hwnd, std::sync::Arc::new(on_drop));
+        win_drop::attach(
+            hwnd,
+            std::sync::Arc::new(on_drop),
+            std::sync::Arc::new(on_minimized),
+        );
     }
     #[cfg(not(windows))]
     {
-        let _ = on_drop;
+        let _ = (on_drop, on_minimized);
     }
 }
 

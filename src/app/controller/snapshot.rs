@@ -81,12 +81,46 @@ impl CompletionTracker {
     }
 }
 
+#[derive(Default)]
+pub(super) struct SnapshotCache {
+    last_visible: Option<(GlobalView, Vec<TaskView>, Vec<TaskView>)>,
+}
+
+impl SnapshotCache {
+    pub(super) fn clear(&mut self) {
+        self.last_visible = None;
+    }
+
+    fn emit_if_changed(
+        &mut self,
+        stat: GlobalView,
+        downloading: Vec<TaskView>,
+        completed: Vec<TaskView>,
+        sink: &impl UiSink,
+    ) {
+        if let Some((prev_stat, prev_dl, prev_comp)) = &self.last_visible
+            && prev_stat == &stat
+            && prev_dl == &downloading
+            && prev_comp == &completed
+        {
+            return;
+        }
+        self.last_visible = Some((stat.clone(), downloading.clone(), completed.clone()));
+        sink.emit(UiEvent::Snapshot {
+            stat,
+            downloading,
+            completed,
+        });
+    }
+}
+
 pub(super) async fn poll_once(
     backend: &mut RunningBackend,
     completions: &mut CompletionTracker,
     internal_gids: &InternalGidSet,
     ui_visible: bool,
     last_tray_stat: &mut Option<GlobalView>,
+    snapshot_cache: &mut SnapshotCache,
     sink: &impl UiSink,
 ) -> Duration {
     let snapshot = match backend.rpc.poll_snapshot().await {
@@ -97,11 +131,7 @@ pub(super) async fn poll_once(
                 "aria2 poll_snapshot failed (count={}): {err}",
                 backend.consecutive_failures
             ));
-            return if ui_visible {
-                Duration::from_secs(4)
-            } else {
-                Duration::from_secs(10)
-            };
+            return next_poll_interval_for_visibility(0, ui_visible);
         }
     };
 
@@ -120,7 +150,8 @@ pub(super) async fn poll_once(
     };
     if ui_visible {
         *last_tray_stat = Some(stat.clone());
-        emit_snapshot(stat, snapshot, &hidden_gids, sink);
+        let (downloading, completed) = build_snapshot_rows(snapshot, &hidden_gids);
+        snapshot_cache.emit_if_changed(stat, downloading, completed, sink);
     } else if last_tray_stat.as_ref() != Some(&stat) {
         *last_tray_stat = Some(stat.clone());
         sink.emit(UiEvent::TrayStat(stat));
@@ -128,12 +159,10 @@ pub(super) async fn poll_once(
     interval
 }
 
-pub(super) fn emit_snapshot(
-    stat: GlobalView,
+fn build_snapshot_rows(
     snapshot: Snapshot,
     internal_gids: &HashSet<String>,
-    sink: &impl UiSink,
-) {
+) -> (Vec<TaskView>, Vec<TaskView>) {
     let mut active_rows = Vec::new();
     let mut waiting_rows = Vec::new();
     let mut paused_rows = Vec::new();
@@ -171,11 +200,7 @@ pub(super) fn emit_snapshot(
     downloading.extend(paused_rows);
     downloading.extend(error_rows);
 
-    sink.emit(UiEvent::Snapshot {
-        stat,
-        downloading,
-        completed,
-    });
+    (downloading, completed)
 }
 
 pub(super) fn to_task_view(task: DownloadStatus) -> TaskView {

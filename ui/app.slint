@@ -130,11 +130,7 @@ export component MainWindow inherits Window {
     in-out property <string> new-task-save-dir: "";
     in property <[RecentDirItem]> recent-dirs: [];
     in-out property <bool> new-task-show-advanced: false;
-    in-out property <string> new-task-opt-out: "";
-    in-out property <string> new-task-opt-referer: "";
-    in-out property <string> new-task-opt-cookie: "";
-    in-out property <string> new-task-opt-proxy: "";
-    in-out property <string> new-task-opt-max-conn: "";
+    in-out property <NewTaskOptionsData> new-task-options;
     property <int> new-task-submit-seq: 0;
 
     // Task Detail dialog states (U4 + U7)
@@ -653,11 +649,7 @@ export component MainWindow inherits Window {
             default-dir: root.dl-settings.dir;
             recent-dirs: root.recent-dirs;
             show-advanced <=> root.new-task-show-advanced;
-            opt-out-filename <=> root.new-task-opt-out;
-            opt-referer <=> root.new-task-opt-referer;
-            opt-cookie <=> root.new-task-opt-cookie;
-            opt-proxy <=> root.new-task-opt-proxy;
-            opt-max-conn <=> root.new-task-opt-max-conn;
+            options <=> root.new-task-options;
             submit-seq: root.new-task-submit-seq;
             is-non-blank(s) => { root.is-non-blank(s) }
             pick-torrent => { root.pick-torrent(); }

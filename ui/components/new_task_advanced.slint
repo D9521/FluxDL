@@ -1,0 +1,247 @@
+import { Theme, NewTaskOptionsData } from "../theme.slint";
+import { FluxButton, FluxCheckbox, FluxTextField, ButtonVariant } from "controls.slint";
+import { FluxTextArea } from "text_area.slint";
+
+component OptionRow inherits HorizontalLayout {
+    in property <string> label;
+
+    spacing: Theme.sp-2;
+    min-height: 28px;
+
+    Text {
+        width: 92px;
+        text: root.label;
+        color: Theme.text-2;
+        font-size: Theme.fs-xs;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    @children
+}
+
+component OptionGroupHeader inherits Text {
+    color: Theme.text-3;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+/// Expanded per-task advanced download options panel for `NewTaskDialog`.
+export component NewTaskAdvancedPanel inherits Rectangle {
+    in-out property <NewTaskOptionsData> options;
+
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.bg;
+
+    VerticalLayout {
+        padding: Theme.sp-3;
+        spacing: Theme.sp-2;
+
+        // Group 1: File & transfer tuning
+        OptionGroupHeader { text: @tr("FILE & TRANSFER"); }
+
+        OptionRow {
+            label: @tr("Custom filename");
+            FluxTextField {
+                horizontal-stretch: 1;
+                height: 28px;
+                text <=> root.options.out-filename;
+                placeholder: @tr("Single URL only (e.g. archive.zip)");
+            }
+        }
+
+        OptionRow {
+            label: @tr("Speed limit");
+            FluxTextField {
+                horizontal-stretch: 1;
+                height: 28px;
+                text <=> root.options.max-download-limit;
+                placeholder: @tr("0 / 500K / 5M");
+            }
+
+            Text {
+                width: 68px;
+                text: @tr("Min split");
+                color: Theme.text-2;
+                font-size: Theme.fs-xs;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            FluxTextField {
+                width: 78px;
+                height: 28px;
+                text <=> root.options.min-split-size;
+                placeholder: "1M";
+            }
+        }
+
+        OptionRow {
+            label: @tr("Connections");
+            FluxTextField {
+                horizontal-stretch: 1;
+                height: 28px;
+                text <=> root.options.max-conn;
+                placeholder: "1–16";
+            }
+
+            Text {
+                width: 68px;
+                text: @tr("Segments");
+                color: Theme.text-2;
+                font-size: Theme.fs-xs;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            FluxTextField {
+                width: 78px;
+                height: 28px;
+                text <=> root.options.split;
+                placeholder: "1–64";
+            }
+        }
+
+        OptionRow {
+            label: @tr("Checksum");
+            FluxTextField {
+                horizontal-stretch: 1;
+                height: 28px;
+                text <=> root.options.checksum;
+                placeholder: @tr("e.g. sha-256=<hex> or md5=<hex>");
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.border;
+            opacity: 0.7;
+        }
+
+        // Group 2: HTTP headers & authentication
+        OptionGroupHeader { text: @tr("HTTP HEADERS & AUTH"); }
+
+        OptionRow {
+            label: "User-Agent";
+            FluxTextField {
+                horizontal-stretch: 1;
+                height: 28px;
+                text <=> root.options.user-agent;
+                placeholder: @tr("Default or custom browser UA");
+            }
+
+            VerticalLayout {
+                alignment: center;
+                FluxButton {
+                    text: @tr("Chrome");
+                    variant: ButtonVariant.secondary;
+                    compact: true;
+                    clicked => {
+                        root.options.user-agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+                    }
+                }
+            }
+        }
+
+        OptionRow {
+            label: @tr("Referer");
+            FluxTextField {
+                horizontal-stretch: 1;
+                height: 28px;
+                text <=> root.options.referer;
+                placeholder: "https://example.com/";
+            }
+        }
+
+        OptionRow {
+            label: @tr("Cookie");
+            FluxTextField {
+                horizontal-stretch: 1;
+                height: 28px;
+                text <=> root.options.cookie;
+                placeholder: "session=abc; token=xyz";
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.sp-2;
+
+            VerticalLayout {
+                width: 92px;
+                padding-top: 7px;
+                alignment: start;
+
+                Text {
+                    text: @tr("Custom headers");
+                    color: Theme.text-2;
+                    font-size: Theme.fs-xs;
+                    overflow: elide;
+                }
+            }
+
+            FluxTextArea {
+                horizontal-stretch: 1;
+                height: 54px;
+                font-size: Theme.fs-xs;
+                text <=> root.options.custom-headers;
+                placeholder: @tr("One per line, e.g. Authorization: Bearer token");
+            }
+        }
+
+        OptionRow {
+            label: @tr("HTTP Auth");
+            FluxTextField {
+                horizontal-stretch: 1;
+                height: 28px;
+                text <=> root.options.http-user;
+                placeholder: @tr("Username");
+            }
+
+            FluxTextField {
+                horizontal-stretch: 1;
+                height: 28px;
+                text <=> root.options.http-passwd;
+                placeholder: @tr("Password");
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.border;
+            opacity: 0.7;
+        }
+
+        // Group 3: Proxy & task flags
+        OptionGroupHeader { text: @tr("PROXY & BEHAVIOR"); }
+
+        OptionRow {
+            label: @tr("Task proxy");
+            FluxTextField {
+                horizontal-stretch: 1;
+                height: 28px;
+                text <=> root.options.proxy;
+                placeholder: "http://127.0.0.1:7890";
+            }
+        }
+
+        HorizontalLayout {
+            padding-top: 2px;
+            spacing: Theme.sp-4;
+            alignment: start;
+
+            FluxCheckbox {
+                checked <=> root.options.start-paused;
+                label: @tr("Start paused");
+            }
+
+            FluxCheckbox {
+                checked <=> root.options.allow-overwrite;
+                label: @tr("Overwrite existing file");
+            }
+        }
+    }
+}

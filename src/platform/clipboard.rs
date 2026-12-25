@@ -27,6 +27,19 @@ pub fn read_clipboard_text() -> Option<String> {
     }
 }
 
+/// Returns the OS clipboard change sequence counter without opening/locking the clipboard.
+#[must_use]
+pub fn clipboard_sequence_number() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        Some(win_clipboard::sequence_number())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Extracts downloadable URLs (`http://`, `https://`, `ftp://`, `magnet:?`) from raw clipboard text.
 ///
 /// Returns `Some(joined)` only when every non-empty line is a supported link so random prose is ignored.
@@ -75,7 +88,8 @@ mod win_clipboard {
 
     use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
     use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+        CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+        OpenClipboard, SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -159,6 +173,17 @@ mod win_clipboard {
             unsafe {
                 GlobalUnlock(self.handle);
             }
+        }
+    }
+
+    pub fn sequence_number() -> u32 {
+        // SAFETY: Read-only Win32 query returning the monotonic clipboard sequence number.
+        #[expect(
+            unsafe_code,
+            reason = "GetClipboardSequenceNumber avoids locking clipboard when unchanged"
+        )]
+        unsafe {
+            GetClipboardSequenceNumber()
         }
     }
 

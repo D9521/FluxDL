@@ -23,7 +23,7 @@ use crate::rpc_client::Aria2Rpc;
 
 use super::command::Command;
 use super::event::{BackendState, GlobalView, Notice, SyncState, UiEvent, UiSink, UpdateStatus};
-use super::prefs::save_prefs;
+use super::prefs::{UiPrefs, save_prefs};
 use super::temp_fetch::InternalGidSet;
 use super::updater::UpdateRuntime;
 
@@ -36,7 +36,7 @@ use config::{
     handle_enable_browser_integration, handle_reload_config, reconcile_pending_hot_options,
 };
 use lifecycle::{StartMode, drain_until_shutdown, start_backend, start_watcher};
-use snapshot::{CompletionTracker, poll_once};
+use snapshot::{CompletionTracker, SnapshotCache, poll_once};
 use tasks::{
     handle_add_torrent, handle_add_uris, handle_batch_pause, handle_batch_remove,
     handle_batch_resume, handle_clear_completed, handle_clear_failed, handle_fetch_task_detail,
@@ -46,6 +46,7 @@ use tasks::{
 
 const MAX_CRASH_AUTO_RESTARTS: usize = 3;
 const CRASH_RESTART_WINDOW: Duration = Duration::from_secs(60);
+const PREFS_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 
 /// Startup paths supplied to [`run`].
 #[derive(Debug, Clone)]
@@ -63,15 +64,19 @@ pub fn next_poll_interval(num_active: u64) -> Duration {
     next_poll_interval_for_visibility(num_active, true)
 }
 
-/// Computes the adaptive polling interval, lengthening idle polls to 10s while minimized to the tray.
+/// Computes the adaptive polling interval, lengthening polls while minimized or in the tray.
 #[must_use]
 pub fn next_poll_interval_for_visibility(num_active: u64, ui_visible: bool) -> Duration {
     if num_active > 0 {
-        Duration::from_secs(1)
+        if ui_visible {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_secs(2)
+        }
     } else if ui_visible {
         Duration::from_secs(4)
     } else {
-        Duration::from_secs(10)
+        Duration::from_secs(15)
     }
 }
 
@@ -130,6 +135,8 @@ struct ControllerState {
     backend: Option<RunningBackend>,
     ui_visible: bool,
     last_tray_stat: Option<GlobalView>,
+    snapshot_cache: SnapshotCache,
+    pending_prefs: Option<UiPrefs>,
 }
 
 impl ControllerState {
@@ -176,7 +183,17 @@ impl ControllerState {
             backend,
             ui_visible: true,
             last_tray_stat: None,
+            snapshot_cache: SnapshotCache::default(),
+            pending_prefs: None,
         })
+    }
+
+    fn flush_pending_prefs(&mut self) {
+        if let Some(prefs) = self.pending_prefs.take()
+            && let Err(err) = save_prefs(&self.paths.ui_ini, &prefs)
+        {
+            crate::logging::warn(&format!("failed to save ui.ini: {err}"));
+        }
     }
 
     fn backend_endpoint(&self) -> Option<(u16, String)> {
@@ -199,6 +216,7 @@ impl ControllerState {
             &self.internal_gids,
             self.ui_visible,
             &mut self.last_tray_stat,
+            &mut self.snapshot_cache,
             sink,
         )
         .await;
@@ -279,23 +297,27 @@ impl ControllerState {
         &mut self,
         cmd: Command,
         poll_sleep: Pin<&mut Sleep>,
+        prefs_sleep: Pin<&mut Sleep>,
         sink: &impl UiSink,
     ) -> bool {
         match cmd {
             Command::Shutdown => {
+                self.flush_pending_prefs();
                 self.shutdown_backend().await;
                 sink.emit(UiEvent::ShutdownComplete);
                 return true;
             }
             Command::SavePrefs(prefs) => {
-                if let Err(err) = save_prefs(&self.paths.ui_ini, &prefs) {
-                    crate::logging::warn(&format!("failed to save ui.ini: {err}"));
-                }
+                self.pending_prefs = Some(prefs);
+                prefs_sleep.reset(Instant::now() + PREFS_SAVE_DEBOUNCE);
             }
             Command::SetUiVisible(visible) => {
                 self.handle_set_ui_visible(visible, poll_sleep, sink).await;
             }
-            Command::RefreshNow => self.poll_and_reschedule(poll_sleep, sink).await,
+            Command::RefreshNow => {
+                self.snapshot_cache.clear();
+                self.poll_and_reschedule(poll_sleep, sink).await;
+            }
             Command::AddUris { .. }
             | Command::AddTorrent { .. }
             | Command::Pause(_)
@@ -342,8 +364,10 @@ impl ControllerState {
         self.ui_visible = visible;
 
         if became_visible {
+            self.snapshot_cache.clear();
             self.poll_and_reschedule(poll_sleep, sink).await;
         } else if became_hidden {
+            self.snapshot_cache.clear();
             let num_active = self.last_tray_stat.as_ref().map_or(0, |s| s.num_active);
             let next = next_poll_interval_for_visibility(num_active, false);
             poll_sleep.reset(Instant::now() + next);
@@ -695,6 +719,7 @@ pub async fn run(cfg: ControllerConfig, mut rx: UnboundedReceiver<Command>, sink
     };
 
     run_event_loop(&mut state, &mut rx, &sink).await;
+    state.flush_pending_prefs();
     state.shutdown_backend().await;
 }
 
@@ -704,23 +729,32 @@ async fn run_event_loop(
     sink: &impl UiSink,
 ) {
     let poll_sleep = tokio::time::sleep(Duration::from_secs(4));
+    let prefs_sleep = tokio::time::sleep(PREFS_SAVE_DEBOUNCE);
     tokio::pin!(poll_sleep);
+    tokio::pin!(prefs_sleep);
     state.poll_and_reschedule(poll_sleep.as_mut(), sink).await;
 
     loop {
         let polling_enabled = state.backend.is_some();
         let conf_rx_open = state.conf_rx_open;
+        let has_pending_prefs = state.pending_prefs.is_some();
         tokio::select! {
             maybe_cmd = rx.recv() => {
                 let Some(cmd) = maybe_cmd else {
                     break;
                 };
-                if state.handle_command(cmd, poll_sleep.as_mut(), sink).await {
+                if state
+                    .handle_command(cmd, poll_sleep.as_mut(), prefs_sleep.as_mut(), sink)
+                    .await
+                {
                     return;
                 }
             }
             () = &mut poll_sleep, if polling_enabled => {
                 state.poll_and_reschedule(poll_sleep.as_mut(), sink).await;
+            }
+            () = &mut prefs_sleep, if has_pending_prefs => {
+                state.flush_pending_prefs();
             }
             maybe_bg = state.bg_rx.recv() => {
                 if let Some(ev) = maybe_bg {
@@ -750,11 +784,11 @@ mod tests {
         assert_eq!(next_poll_interval(10), Duration::from_secs(1));
         assert_eq!(
             next_poll_interval_for_visibility(0, false),
-            Duration::from_secs(10)
+            Duration::from_secs(15)
         );
         assert_eq!(
             next_poll_interval_for_visibility(2, false),
-            Duration::from_secs(1)
+            Duration::from_secs(2)
         );
     }
 

@@ -7,7 +7,8 @@ mod shell;
 
 pub use autostart::{is_autostart_enabled, set_autostart};
 pub use clipboard::{
-    copy_to_clipboard, extract_clipboard_download_urls, is_download_url, read_clipboard_text,
+    clipboard_sequence_number, copy_to_clipboard, extract_clipboard_download_urls, is_download_url,
+    read_clipboard_text,
 };
 pub use path::{RevealTarget, normalize_native_path, resolve_reveal_target};
 pub use shell::{

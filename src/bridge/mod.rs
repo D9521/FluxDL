@@ -167,8 +167,21 @@ pub fn release_hidden_ui_caches(shared: &Mutex<SharedUiState>) {
     guard.raw_completed = Vec::new();
     guard.shown_downloading = Vec::new();
     guard.shown_completed = Vec::new();
-    guard.selected_gids.clear();
+    guard.selected_gids = HashSet::new();
     guard.selection_anchor_gid = None;
+    if !guard.prefs.watch_clipboard {
+        guard.last_seen_clipboard = None;
+    }
+}
+
+/// Releases rebuildable raw task snapshots while the window is minimized to the taskbar.
+pub fn release_minimized_ui_caches(shared: &Mutex<SharedUiState>) {
+    let mut guard = lock_unpoisoned(shared);
+    guard.raw_downloading = Vec::new();
+    guard.raw_completed = Vec::new();
+    if !guard.prefs.watch_clipboard {
+        guard.last_seen_clipboard = None;
+    }
 }
 
 /// Pre-fills `NewTaskDialog` with URLs and/or a `.torrent` path and opens it.

@@ -370,7 +370,11 @@ pub fn save_prefs(path: &Path, prefs: &UiPrefs) -> io::Result<()> {
     }
 
     write_recent_dirs(&mut doc, &prefs.recent_dirs)?;
-    atomic_write(path, doc.render().as_bytes())
+    let rendered = doc.render();
+    if !existing.is_empty() && rendered == existing {
+        return Ok(());
+    }
+    atomic_write(path, rendered.as_bytes())
 }
 
 fn write_recent_dirs(doc: &mut ConfDocument, recent_dirs: &[String]) -> io::Result<()> {
@@ -556,5 +560,30 @@ mod tests {
         );
         // Recording the current front entry is a no-op.
         assert!(!prefs.record_recent_dir(r"D:\Dir3"));
+    }
+
+    #[test]
+    fn save_prefs_skips_disk_write_when_content_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui.ini");
+        let prefs = UiPrefs::default();
+        save_prefs(&path, &prefs).unwrap();
+
+        let sentinel = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(sentinel).unwrap();
+        drop(file);
+
+        // Saving identical preferences must skip `atomic_write` + `fsync`, preserving mtime.
+        save_prefs(&path, &prefs).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), sentinel);
+
+        // Changing a field writes the updated file and advances mtime.
+        let changed = UiPrefs {
+            close_to_tray: !prefs.close_to_tray,
+            ..prefs
+        };
+        save_prefs(&path, &changed).unwrap();
+        assert_ne!(fs::metadata(&path).unwrap().modified().unwrap(), sentinel);
     }
 }

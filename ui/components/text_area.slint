@@ -1,0 +1,87 @@
+import { Theme } from "../theme.slint";
+
+/// Themed multi-line text area matching `FluxTextField`, with a translucent placeholder
+/// and a dedicated right gutter so text borders never collide with scrollbars.
+export component FluxTextArea inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder: "";
+    in property <bool> read-only: false;
+    in property <bool> invalid: false;
+    in property <length> font-size: Theme.fs-md;
+    callback edited(string);
+
+    public function focus-input() {
+        input.focus();
+    }
+
+    min-height: 56px;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: root.invalid ? Theme.danger
+        : input.has-focus ? Theme.accent
+        : Theme.border;
+    background: Theme.input-bg;
+    clip: true;
+
+    animate border-color { duration: Theme.anim; }
+
+    property <length> content-pad-left: 10px;
+    property <length> content-pad-right: 16px;
+    property <length> content-pad-y: 8px;
+    property <bool> needs-scroll: flick.content-height > flick.height + 1px;
+
+    // Clicking empty area below short text focuses the underlying TextInput
+    TouchArea {
+        mouse-cursor: root.read-only ? MouseCursor.default : MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+
+    flick := Flickable {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        content-width: self.width;
+        content-height: Math.max(self.height, input.preferred-height + root.content-pad-y * 2);
+
+        // Translucent placeholder text so hints are clearly distinguishable from user input
+        if root.text == "" && root.placeholder != "": Text {
+            x: root.content-pad-left;
+            y: root.content-pad-y;
+            width: Math.max(0px, flick.width - root.content-pad-left - root.content-pad-right);
+            text: root.placeholder;
+            color: Theme.placeholder;
+            font-size: root.font-size;
+            wrap: word-wrap;
+        }
+
+        input := TextInput {
+            x: root.content-pad-left;
+            y: root.content-pad-y;
+            width: Math.max(0px, flick.width - root.content-pad-left - root.content-pad-right);
+            height: Math.max(flick.height - root.content-pad-y * 2, self.preferred-height);
+            text <=> root.text;
+            color: Theme.text;
+            font-size: root.font-size;
+            single-line: false;
+            wrap: word-wrap;
+            read-only: root.read-only;
+            selection-background-color: Theme.accent-soft;
+            selection-foreground-color: Theme.text;
+
+            edited => { root.edited(self.text); }
+        }
+    }
+
+    // Subtle inset scroll thumb when content overflows vertically (stays strictly inside right gutter)
+    if root.needs-scroll: Rectangle {
+        x: parent.width - 7px;
+        y: 4px + (-flick.content-y / Math.max(1px, flick.content-height - flick.height))
+            * Math.max(0px, parent.height - 8px - self.height);
+        width: 3px;
+        height: Math.max(18px, (flick.height / Math.max(1px, flick.content-height)) * (parent.height - 8px));
+        border-radius: 2px;
+        background: Theme.border-strong;
+        opacity: 0.75;
+    }
+}

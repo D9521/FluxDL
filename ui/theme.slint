@@ -102,10 +102,20 @@ export struct RecentDirItem {
 
 export struct NewTaskOptionsData {
     out-filename: string,
+    user-agent: string,
     referer: string,
     cookie: string,
+    custom-headers: string,
+    http-user: string,
+    http-passwd: string,
     proxy: string,
     max-conn: string,
+    split: string,
+    min-split-size: string,
+    max-download-limit: string,
+    checksum: string,
+    start-paused: bool,
+    allow-overwrite: bool,
 }
 
 export struct TaskFileRowData {
@@ -253,6 +263,7 @@ export global Theme {
     out property <color> text: dark ? #EDEDEF : #1B1B1F;
     out property <color> text-2: dark ? #A0A0AB : #6B6B76;
     out property <color> text-3: dark ? #6E6E78 : #9A9AA5;
+    out property <color> placeholder: dark ? #EDEDEF59 : #1B1B1F5C;
 
     // Single primary accent (indigo)
     out property <color> accent: dark ? #6E79E8 : #5E6AD2;

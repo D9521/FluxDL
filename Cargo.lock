@@ -1083,7 +1083,7 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
 name = "fluxdl"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "base64",
  "dirs",

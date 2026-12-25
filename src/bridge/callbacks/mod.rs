@@ -91,12 +91,15 @@ pub(super) fn update_and_save_prefs(
     tx: &UnboundedSender<Command>,
     mutate: impl FnOnce(&mut UiPrefs),
 ) {
-    let updated = {
+    let maybe_updated = {
         let mut g = lock_unpoisoned(state);
+        let prev = g.prefs.clone();
         mutate(&mut g.prefs);
-        g.prefs.clone()
+        (g.prefs != prev).then(|| g.prefs.clone())
     };
-    send_cmd(tx, Command::SavePrefs(updated));
+    if let Some(updated) = maybe_updated {
+        send_cmd(tx, Command::SavePrefs(updated));
+    }
 }
 
 pub(super) fn non_empty_trimmed(raw: &str) -> Option<String> {
